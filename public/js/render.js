@@ -12,12 +12,104 @@ function hsl(h, s, l) {
 const css = (c, a = 1) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 const shade = (c, f) => c.map((v) => Math.max(0, Math.min(255, Math.round(v * f))));
 
+// ---- nation palette
+// Colours are built in OKLCH so every hue has the same perceived brightness
+// (HSL makes yellows glare and blues go muddy). 20 hues x 3 tones, with the
+// warm-red band kept free for the local player.
+const ME_COLOR = [232, 58, 48];
+function oklchToRgb(L, C, H) {
+  for (let c = C; c >= 0; c -= 0.005) {
+    const hr = (H * Math.PI) / 180, a = c * Math.cos(hr), b = c * Math.sin(hr);
+    const l_ = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+    const m_ = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+    const s_ = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+    const lin = [
+      4.0767416621 * l_ - 3.3077115913 * m_ + 0.2309699292 * s_,
+      -1.2684380046 * l_ + 2.6097574011 * m_ - 0.3413193965 * s_,
+      -0.0041960863 * l_ - 0.7034186147 * m_ + 1.707614701 * s_,
+    ];
+    if (lin.every((v) => v >= -0.001 && v <= 1.001)) {
+      return lin.map((v) => {
+        v = Math.max(0, Math.min(1, v));
+        return Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055));
+      });
+    }
+  }
+  return [128, 128, 128];
+}
+function rgbToOklab(c) {
+  const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [
+    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+  ];
+}
+const labDist = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+const TONES = [[0.68, 0.17], [0.8, 0.13], [0.55, 0.14]]; // vivid, light, deep
+export const PALETTE = [];
+for (const [L, C] of TONES) {
+  for (let k = 0; k < 20; k++) {
+    const H = (52 + k * 15.6 + (L > 0.75 ? 7.8 : 0)) % 360; // skip the 10..50 red band
+    if (L < 0.6 && H > 55 && H < 125) continue; // deep yellow-greens turn muddy olive
+    PALETTE.push(oklchToRgb(L, C, H));
+  }
+}
+const PAL_LAB = PALETTE.map(rgbToOklab), ME_LAB = rgbToOklab(ME_COLOR);
+
+// provisional colour by id (lobby list, before the map is known)
 export function playerColor(id, isMe) {
-  if (isMe) return [235, 64, 52];
-  const hue = (id * 137.508 + 200) % 360;
-  if (hue > 328 || hue < 22) return hsl((hue + 60) % 360, 62, 52); // keep pure red for the local player
-  const sat = 46 + ((id * 7) % 4) * 6, lig = 49 + ((id * 13) % 3) * 5;
-  return hsl(hue, sat, lig);
+  if (isMe) return ME_COLOR;
+  return PALETTE[(id * 7) % PALETTE.length];
+}
+
+// Pick a palette colour for each nation that differs as much as possible from the
+// nations around it (and from the local player's red), spreading use of the palette.
+export function assignColors(game, me, colors = [], only = -1) {
+  const P = game.players, w = game.w, pos = [];
+  for (let i = 0; i < P.length; i++) {
+    const p = P[i];
+    if (!p) continue;
+    if (p.spawnTile >= 0) pos[i] = [p.spawnTile % w, (p.spawnTile / w) | 0];
+    else if (p.tiles > 0) pos[i] = [p.sumX / p.tiles, p.sumY / p.tiles];
+  }
+  const use = new Float32Array(PALETTE.length), lab = [], R = 90;
+  const pick = (i) => {
+    let best = 0, bestS = Infinity;
+    for (let c = 0; c < PALETTE.length; c++) {
+      const L = PAL_LAB[c];
+      let s = use[c] * 0.35 + Math.exp(-labDist(L, ME_LAB) / 0.06) * 4;
+      if (pos[i]) {
+        for (let j = 1; j < P.length; j++) {
+          if (j === i || !lab[j] || !pos[j]) continue;
+          const d = Math.hypot(pos[i][0] - pos[j][0], pos[i][1] - pos[j][1]);
+          if (d > R) continue;
+          s += (1 - d / R) ** 2 * 3 * Math.exp(-labDist(L, lab[j]) / 0.07);
+        }
+      }
+      s += ((c * 2654435761 + i * 40503) % 997) / 997 * 1e-3; // stable tie-break
+      if (s < bestS) { bestS = s; best = c; }
+    }
+    return best;
+  };
+  for (let i = 1; i < P.length; i++) {
+    if (!P[i]) continue;
+    if (i === me) { colors[i] = ME_COLOR; lab[i] = ME_LAB; continue; }
+    if (only >= 0 && i !== only && colors[i]) { lab[i] = rgbToOklab(colors[i]); continue; }
+  }
+  for (let i = 1; i < P.length; i++) {
+    if (!P[i] || i === me || (only >= 0 && i !== only && colors[i])) {
+      if (P[i] && colors[i]) { const c = PALETTE.findIndex((q) => q === colors[i]); if (c >= 0) use[c]++; }
+      continue;
+    }
+    const c = pick(i);
+    colors[i] = PALETTE[c]; lab[i] = PAL_LAB[c]; use[c]++;
+  }
+  colors[0] = [0, 0, 0];
+  return colors;
 }
 
 export function terrainColor(v) {
@@ -80,11 +172,10 @@ export class Renderer {
     this.me = me;
     const { w, h, n } = game, S = (this.S = this.art.scale);
     const HW = (this.HW = w * S), HH = (this.HH = h * S);
-    this.colors = game.players.map((p, i) => (p ? playerColor(i, i === me) : [0, 0, 0]));
-    const mix = (c, t, k) => c.map((v, j) => Math.round(v + (t[j] - v) * k));
-    this.fill = this.colors.map((c, i) => this.pack(c, i === me ? 158 : 138));
-    this.band = this.colors.map((c, i) => this.pack(mix(c, [255, 255, 255], 0.1), i === me ? 215 : 200));
-    this.border = this.colors.map((c, i) => this.pack(i === me ? [255, 238, 205] : mix(shade(c, 1.15), [255, 255, 255], 0.35), 255));
+    this.colors = assignColors(game, me);
+    this.colorSpawn = game.players.map((p) => (p ? p.spawnTile : -1));
+    this.fill = []; this.band = []; this.border = [];
+    for (let i = 0; i < this.colors.length; i++) this.packColor(i);
     if (!this.terrCanvas || this.terrCanvas.width !== HW) {
       const tc = document.createElement('canvas');
       tc.width = HW; tc.height = HH;
@@ -118,6 +209,33 @@ export class Renderer {
   }
 
   pack(c, a) { return ((a << 24) | (c[2] << 16) | (c[1] << 8) | c[0]) >>> 0; }
+
+  // fill: translucent body; band: a lighter inner rim; border: a deep outline of the same hue
+  packColor(i) {
+    const c = this.colors[i] || [0, 0, 0], me = i === this.me;
+    const mix = (t, k) => c.map((v, j) => Math.round(v + (t[j] - v) * k));
+    this.fill[i] = this.pack(c, me ? 200 : 188);
+    this.band[i] = this.pack(mix([255, 255, 255], 0.18), me ? 232 : 224);
+    this.border[i] = this.pack(me ? [255, 236, 200] : mix([18, 20, 34], 0.42), 255);
+  }
+
+  // in multiplayer, other humans pick their spawn during the game: colour them
+  // against their new neighbours when they land
+  checkSpawnColors() {
+    const g = this.game;
+    if (g.tick > g.spawnTicks + 2) return;
+    for (let i = 1; i < g.players.length; i++) {
+      const p = g.players[i];
+      if (!p || i === this.me || p.spawnTile === this.colorSpawn[i]) continue;
+      this.colorSpawn[i] = p.spawnTile;
+      this.colors[i] = null;
+      assignColors(g, this.me, this.colors, i);
+      this.packColor(i);
+      const O = this.shown;
+      for (let t = 0; t < O.length; t++) if (O[t] === i) this.recolor.push(t);
+      this.labels.delete(i);
+    }
+  }
 
   // Territories are drawn at SCALE x resolution. Each tile's 3x3 block is derived from
   // its neighbours with the Scale3x pixel-art rule, which rounds off diagonal steps.
@@ -219,6 +337,7 @@ export class Renderer {
   // instead of jumping 10 times a second.
   syncTerritory(now) {
     const g = this.game, ch = g.changed;
+    this.checkSpawnColors();
     if (ch.length) {
       const backlog = this.queue.length - this.qHead;
       if (ch.length + backlog > 12000) {
