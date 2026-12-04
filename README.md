@@ -1,4 +1,4 @@
-# Terra Conquest
+# TerraWar
 
 A real-time world-conquest strategy game for the browser. Expand across a map of the Earth,
 build cities, factories, ports, defense towers, air defense and missile launchers, sail
