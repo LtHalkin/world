@@ -344,8 +344,13 @@ function sendIntent(it) {
 }
 
 // ------------------------------------------------------------------ main loop
-let last = performance.now(), miniAt = 0;
+let last = performance.now(), miniAt = 0, frameError = false;
 function frame(now) {
+  // schedule the next frame first, so one bad frame can never stop the game
+  requestAnimationFrame(frame);
+  try { step(now); } catch (err) { if (!frameError) { frameError = true; console.error(err); } }
+}
+function step(now) {
   const dt = Math.min(1000, now - last);
   last = now;
   const g = state.game;
@@ -388,8 +393,13 @@ function frame(now) {
       }
       renderer.tickSpan = TICK_MS;
       renderer.alpha = state.acc / TICK_MS;
-      $('loading').classList.toggle('hidden', state.turns.length < 100);
-      if (state.turns.length >= 100) $('loadingTxt').textContent = `Catching up… ${state.turns.length} turns`;
+      // a short catch-up (e.g. after a network hiccup) just fast-forwards; the
+      // full-screen notice only appears if it is still catching up after a second
+      if (state.turns.length < 100) state.behindSince = 0;
+      else if (!state.behindSince) state.behindSince = now;
+      const longCatchUp = state.behindSince && now - state.behindSince > 1000;
+      $('loading').classList.toggle('hidden', !longCatchUp);
+      if (longCatchUp) $('loadingTxt').textContent = `Catching up… ${state.turns.length} turns`;
     }
     updateHud();
   } else if (renderer.map && (state.mode === 'menu' || state.mode === 'lobby')) {
@@ -404,7 +414,6 @@ function frame(now) {
   }
   renderer.draw(g ? { hoverTile: state.hoverTile, mode: state.build, valid: buildValid(), upgrade: upgradeTarget() } : null);
   if (g && now - miniAt > 250 && !$('minimapWrap').classList.contains('hidden') && $('minimapWrap').offsetParent) { miniAt = now; renderer.drawMinimap($('minimap')); }
-  requestAnimationFrame(frame);
 }
 
 // Homepage and lobby composition: Europe, the Mediterranean and North Africa are

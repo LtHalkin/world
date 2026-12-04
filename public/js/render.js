@@ -150,14 +150,35 @@ export class Renderer {
     this.lsprite = new Map();   // pre-drawn nation labels, per nation
     this.dprCap = 2;
     this.resize();
-    window.addEventListener('resize', () => this.resize());
+    // resizing clears the canvas, so it is done at the start of the next frame, right
+    // before that frame is drawn: a cleared, undrawn canvas is never shown
+    window.addEventListener('resize', () => { this.resizePending = true; });
     // sprites drawn before the web font arrived used a fallback font: redraw them
     document.fonts?.addEventListener?.('loadingdone', () => this.clearSprites());
+    this.watch(canvas);
   }
 
   clearSprites() { this.sprites.clear(); this.lsprite.clear(); }
 
+  // If the browser resets its graphics (GPU) process, canvases come back blank. Then
+  // everything drawn once and reused (map art, territories, sprites, the terrain
+  // layer) is rebuilt on the next frame instead of staying black.
+  watch(canvas) {
+    canvas.addEventListener('contextrestored', () => { this.graphicsDirty = true; });
+    return canvas;
+  }
+  rebuildGraphics() {
+    this.graphicsDirty = false;
+    if (this.map) { this.art = buildMapArt(this.map); this.watchArt(); this.terrainCanvas = this.art.mini; }
+    this.shimmerPat = null;
+    this.terrainKey = null;
+    this.clearSprites();
+    if (this.terrCtx && this.terrImg) this.terrCtx.putImageData(this.terrImg, 0, 0); // territories are kept in memory too
+  }
+  watchArt() { for (const k of ['water', 'land', 'baseSmall', 'mini']) if (this.art[k]) this.watch(this.art[k]); }
+
   resize() {
+    this.resizePending = false;
     this.dpr = Math.min(this.dprCap, window.devicePixelRatio || 1);
     this.clearSprites();
     this.vw = window.innerWidth; this.vh = window.innerHeight;
@@ -171,6 +192,7 @@ export class Renderer {
   setMap(map) {
     this.map = map;
     this.art = buildMapArt(map);
+    this.watchArt();
     this.terrainCanvas = this.art.mini;
     this.shimmer = buildShimmer();
     this.shimmerPat = null;
@@ -188,7 +210,7 @@ export class Renderer {
     this.clearSprites();
     for (let i = 0; i < this.colors.length; i++) this.packColor(i);
     if (!this.terrCanvas || this.terrCanvas.width !== HW) {
-      const tc = document.createElement('canvas');
+      const tc = this.watch(document.createElement('canvas'));
       tc.width = HW; tc.height = HH;
       this.terrCanvas = tc;
       this.terrCtx = tc.getContext('2d');
@@ -229,7 +251,8 @@ export class Renderer {
       if (this.sprites.size > 1500) this.sprites.clear();
       const d = this.dpr, px = Math.ceil(2 * ext * d) + 2, c = document.createElement('canvas');
       c.width = c.height = px;
-      const x = c.getContext('2d');
+      // small sprites stay in ordinary memory instead of each taking a GPU surface
+      const x = c.getContext('2d', { willReadFrequently: true });
       x.setTransform(d, 0, 0, d, px / 2, px / 2); // origin at the centre, in CSS pixels
       paint(x);
       s = { c, size: px / d };
@@ -265,15 +288,22 @@ export class Renderer {
     const d = this.dpr, m = this.measureCtx || (this.measureCtx = document.createElement('canvas').getContext('2d'));
     m.font = font;
     const w = Math.ceil((m.measureText(text).width + lw * 2 + 4) * d), h = Math.ceil((px * 1.3 + lw * 2 + 2) * d);
-    const c = slot.c || (slot.c = document.createElement('canvas'));
-    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-    const x = c.getContext('2d');
-    x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, w, h);
+    // The canvas only grows (in steps), so a troop count that changes every tick is
+    // redrawn in place instead of allocating a new canvas each time. It lives in
+    // ordinary memory: hundreds of small GPU surfaces churning can upset the GPU.
+    let c = slot.c;
+    if (!c || c.width < w || c.height < h || c.width * c.height > 6 * w * h + 8192) {
+      c = slot.c = document.createElement('canvas');
+      c.width = Math.ceil(w / 32) * 32; c.height = Math.ceil(h / 8) * 8;
+      slot.x = c.getContext('2d', { willReadFrequently: true });
+    }
+    const x = slot.x;
+    x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, c.width, c.height);
     x.setTransform(d, 0, 0, d, 0, 0);
     x.font = font; x.textAlign = 'center'; x.textBaseline = 'middle'; x.lineJoin = 'round';
     x.lineWidth = lw; x.strokeStyle = stroke; x.strokeText(text, w / d / 2, h / d / 2);
     x.fillStyle = fill; x.fillText(text, w / d / 2, h / d / 2);
-    slot.key = key; slot.w = w / d; slot.h = h / d;
+    slot.key = key; slot.pw = w; slot.ph = h; slot.w = w / d; slot.h = h / d;
     return slot;
   }
 
@@ -287,7 +317,7 @@ export class Renderer {
     F.sort((a, b) => a - b);
     const med = F[60];
     F.length = 0;
-    if (med > 11) { this.dprCap = Math.max(1, this.dpr - 0.5); this.resize(); }
+    if (med > 11) { this.dprCap = Math.max(1, this.dpr - 0.5); this.resizePending = true; }
   }
 
   pack(c, a) { return ((a << 24) | (c[2] << 16) | (c[1] << 8) | c[0]) >>> 0; }
@@ -461,8 +491,9 @@ export class Renderer {
   // the camera moves (or, close up, ~8 times a second for the water shimmer) and
   // copied 1:1 otherwise: one cheap blit instead of re-scaling two big images.
   drawTerrain(ctx, ox, oy, z, now) {
-    const tc = this.terrainLayer || (this.terrainLayer = document.createElement('canvas'));
+    const tc = this.terrainLayer || (this.terrainLayer = this.watch(document.createElement('canvas')));
     const pw = this.canvas.width, ph = this.canvas.height, key = `${ox}|${oy}|${z}|${pw}|${ph}`;
+    if (!pw || !ph) return;
     if (key !== this.terrainKey || (z > 2.4 && now - this.terrainAt > 120)) {
       if (tc.width !== pw || tc.height !== ph) { tc.width = pw; tc.height = ph; }
       const c = tc.getContext('2d');
@@ -619,6 +650,9 @@ export class Renderer {
 
   // ---------------------------------------------------------------- frame
   draw(ui) {
+    if (this.resizePending) this.resize();
+    if (this.ctx.isContextLost?.()) return; // nothing can be drawn until the browser restores it
+    if (this.graphicsDirty) this.rebuildGraphics();
     const ctx = this.ctx, g = this.game, now = performance.now();
     const frameDt = Math.min(100, now - (this.lastDraw || now));
     this.updateCamera(frameDt);
@@ -700,12 +734,12 @@ export class Renderer {
       let slot = LS.get(id);
       if (!slot) LS.set(id, (slot = { name: {}, troops: {} }));
       const N = this.textSprite(slot.name, label, `700 ${sq}px Rubik, system-ui, sans-serif`, sq, Math.max(2.2, sq * 0.2), 'rgba(8,14,26,0.62)', ally ? '#b4e1ff' : mine ? '#fff6e6' : '#ffffff');
-      ctx.drawImage(N.c, snap(sx - N.w / 2), snap(ny - N.h / 2), N.w, N.h);
+      ctx.drawImage(N.c, 0, 0, N.pw, N.ph, snap(sx - N.w / 2), snap(ny - N.h / 2), N.w, N.h);
       const tq = Math.round(sq * 0.66 * 2) / 2;
       // troop counts can change every tick at 4x: refresh the text at most ~7 times a second
       if (slot.tt === undefined || now - slot.ttAt > 140) { slot.tt = fmt(p.troops); slot.ttAt = now; }
       const Tt = this.textSprite(slot.troops, slot.tt, `600 ${tq}px Rubik, system-ui, sans-serif`, tq, Math.max(2, tq * 0.22), 'rgba(8,14,26,0.55)', mine ? '#ffd27a' : 'rgba(240,244,250,0.92)');
-      ctx.drawImage(Tt.c, snap(sx - Tt.w / 2), snap(ty - Tt.h / 2), Tt.w, Tt.h);
+      ctx.drawImage(Tt.c, 0, 0, Tt.pw, Tt.ph, snap(sx - Tt.w / 2), snap(ty - Tt.h / 2), Tt.w, Tt.h);
     }
     for (const id of LS.keys()) if (!this.labels.has(id)) LS.delete(id);
     ctx.globalAlpha = 1;
