@@ -2,7 +2,7 @@
 import {
   TERRAIN_COST, DIFFICULTY, BUILDINGS, UNITS_BUY, buildCost, CITY_TROOPS, FACTORY_GOLD, PORT_GOLD,
   DEFENSE_RADIUS, DEFENSE_MULT, SAM_RADIUS, SAM_COOLDOWN, SILO_COOLDOWN, STRUCT_SPACING, NUKES,
-  BOAT_SPEED, MAX_BOATS, TRADE_INTERVAL, BATTLESHIP, SPAWN_RADIUS, START_TROOPS, START_GOLD, WIN_SHARE, TICKS_PER_SEC,
+  BOAT_SPEED, MAX_BOATS, TRADE_INTERVAL, BATTLESHIP, SPAWN_RADIUS, REINFORCE_COST, REINFORCE_SHARE, REINFORCE_COOLDOWN, REINFORCE_CAP, START_TROOPS, START_GOLD, WIN_SHARE, TICKS_PER_SEC,
 } from './constants.js';
 import { RNG, Heap } from './util.js';
 import { botThink } from './ai.js';
@@ -67,7 +67,7 @@ export class Game {
       troops: START_TROOPS, gold: START_GOLD, tiles: 0, border: [], alive: true, spawned: false,
       sumX: 0, sumY: 0, spawnTile: -1, boats: 0, lastAttacker: 0, thinkOffset: id % 10,
       s: { city: [], factory: [], port: [], defense: [], sam: [], silo: [] }, battleships: 0,
-      troopRate: 0, goldRate: 0, elimTick: 0, killedBy: 0,
+      troopRate: 0, goldRate: 0, elimTick: 0, killedBy: 0, reinforceAt: 0,
     };
     this.players.push(p);
     return p;
@@ -176,7 +176,7 @@ export class Game {
   // ------------------------------------------------------------------ combat
   tileCost(t, tgt) {
     const tm = TERRAIN_COST[this.type[t]];
-    if (!tgt) return 22 * tm;
+    if (!tgt) return 18 * tm;
     const density = tgt.troops / Math.max(1, tgt.tiles);
     const def = this.defended(t, tgt) ? DEFENSE_MULT : 1;
     return (30 + density * 1.25) * tm * def;
@@ -250,8 +250,8 @@ export class Game {
       return;
     }
     const w = this.w, h = this.h, O = this.owner, T = this.type, tid = a.target;
-    let budget = 1 + Math.floor(a.heap.size / 7);
-    if (budget > 250) budget = 250;
+    let budget = 1 + Math.floor(a.heap.size / 5);
+    if (budget > 320) budget = 320;
     while (budget > 0 && a.heap.size > 0) {
       const pri = a.heap.peekKey();
       const t = a.heap.pop();
@@ -667,6 +667,7 @@ export class Game {
         p.alive = true;
         return;
       case 'attack': return this.launchAttack(p, tile, it.ratio);
+      case 'reinforce': return void this.reinforce(p);
       case 'build': return void this.build(p, String(it.kind), tile);
       case 'nuke': return void this.launchNuke(p, String(it.kind), tile);
       case 'move': return this.moveShip(p, Math.floor(+it.unit), tile);
@@ -678,6 +679,26 @@ export class Game {
         if (p.human) { p.isBot = true; p.diff = 'medium'; p.left = true; this.event(`${p.name} left the game`, 'info', [pid]); }
         return;
     }
+  }
+
+  reinforceState(p) {
+    if (!p.alive || !p.spawned || this.tick < this.spawnTicks) return 'Not available yet';
+    if (this.tick < p.reinforceAt) return 'Reinforcements arrive again in ' + Math.ceil((p.reinforceAt - this.tick) / TICKS_PER_SEC) + 's';
+    if (p.gold < REINFORCE_COST) return 'Not enough gold';
+    const max = this.maxTroops(p);
+    if (p.troops >= max * REINFORCE_CAP) return 'Your army is already at full strength';
+    return null;
+  }
+
+  reinforce(p) {
+    if (this.reinforceState(p)) return false;
+    const max = this.maxTroops(p);
+    const add = Math.min(max * REINFORCE_SHARE, max * REINFORCE_CAP - p.troops);
+    p.gold -= REINFORCE_COST;
+    p.troops += add;
+    p.reinforceAt = this.tick + REINFORCE_COOLDOWN;
+    this.fx.push({ kind: 'reinforce', owner: p.id, amount: add });
+    return true;
   }
 
   // ------------------------------------------------------------------ main step
@@ -694,7 +715,7 @@ export class Game {
       const t = p.troops;
       let g;
       if (t < max) g = (10 + Math.sqrt(t) * Math.sqrt(Math.sqrt(t)) / 12) * (1 - t / max) * this.growthMult(p);
-      else g = -(t - max) * 0.02;
+      else g = -(t - max) * 0.004;
       p.troops = t + g;
       p.troopRate = g * TICKS_PER_SEC;
       const gold = this.goldPerTick(p);

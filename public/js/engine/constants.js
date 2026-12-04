@@ -56,6 +56,12 @@ export const SHIP_SPEED = 1;
 export const TRADE_INTERVAL = 260;
 export const BATTLESHIP = { hp: 1000, range: 22, damage: 250, cooldown: 14, patrol: 35 };
 
+// Reinforcements: pay gold for an instant troop boost (20% of max troops), every 30s
+export const REINFORCE_COST = 100000;
+export const REINFORCE_SHARE = 0.2;
+export const REINFORCE_COOLDOWN = 300;   // ticks
+export const REINFORCE_CAP = 1.25;       // troops can exceed max by up to 25% this way
+
 export const SPAWN_RADIUS = 4;
 export const START_TROOPS = 15000;
 export const START_GOLD = 0;

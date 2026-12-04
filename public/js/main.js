@@ -1,6 +1,6 @@
 // App controller: menus, lobby, game loop, input and HUD.
 import { Game } from './engine/game.js';
-import { TICK_MS, BUILDINGS, UNITS_BUY, NUKES, SAM_RADIUS, WIN_SHARE } from './engine/constants.js';
+import { TICK_MS, BUILDINGS, UNITS_BUY, NUKES, SAM_RADIUS, WIN_SHARE, REINFORCE_COST, REINFORCE_COOLDOWN } from './engine/constants.js';
 import { Renderer, fmt, css } from './render.js';
 import { NetClient } from './net.js';
 import { iconDataURL } from './icons.js';
@@ -176,6 +176,7 @@ function joinRoom(code) {
       state.received = m.n;
     },
     onError(m) { alert(m.error); leaveToMenu(); },
+    onNotice(m) { $('lobbyInfo').textContent = m.text; },
     onClosed(reason) {
       if (state.mode === 'game' && !state.ended) toast('Disconnected: ' + reason);
       if (state.mode === 'lobby') leaveToMenu();
@@ -187,12 +188,22 @@ function updateLobbyInfo() {
   const m = state.lobby;
   if (!m || state.mode !== 'lobby') return;
   const n = m.players.length;
+  const online = m.players.filter((p) => p.online).length;
+  const min = m.minPlayers || 2;
   if (m.public) {
-    const left = Math.max(0, Math.ceil((m.startAt - (Date.now() + (state.lobbyClockSkew || 0))) / 1000));
-    $('lobbyInfo').textContent = `Public match · ${n} player${n === 1 ? '' : 's'} · starts in ${left}s`;
+    if (!m.startAt) $('lobbyInfo').textContent = `Public match · ${n}/16 · waiting for at least ${min} players…`;
+    else {
+      const left = Math.max(0, Math.ceil((m.startAt - (Date.now() + (state.lobbyClockSkew || 0))) / 1000));
+      $('lobbyInfo').textContent = `Public match · ${n}/16 players · starts in ${left}s`;
+    }
+  } else if (online < min) {
+    $('lobbyInfo').textContent = `${n} player${n === 1 ? '' : 's'} · invite at least ${min - online} more to start`;
   } else {
-    $('lobbyInfo').textContent = `${n} player${n === 1 ? '' : 's'} · ${m.you === m.host ? 'you are the host — start when ready' : 'waiting for the host to start'}`;
+    $('lobbyInfo').textContent = `${n} players · ${m.you === m.host ? 'you are the host — start when ready' : 'waiting for the host to start'}`;
   }
+  const sb = $('startRoom');
+  sb.disabled = online < min;
+  sb.textContent = online < min ? `Waiting for players (${online}/${min})` : 'Start game';
 }
 setInterval(updateLobbyInfo, 500);
 
@@ -255,22 +266,35 @@ function frame(now) {
           g.step();
           state.acc -= TICK_MS;
           steps++;
-          renderer.lastTickAt = now;
         }
         if (steps >= 8) state.acc = 0;
       }
+      renderer.tickSpan = TICK_MS / state.speed;
+      renderer.alpha = g.over ? 1 : state.acc / TICK_MS;
     } else {
-      // lockstep: execute received turns; catch up quickly when behind
+      // Lockstep with a small play-out buffer: turns run on a steady clock so
+      // movement stays smooth even when network packets arrive unevenly.
       const behind = state.turns.length;
-      let budget = behind > 50 ? 1e9 : behind > 3 ? 3 : 1;
-      const t0 = performance.now();
-      while (state.turns.length && budget-- > 0 && performance.now() - t0 < 40) {
-        const [n, intents] = state.turns.shift();
+      const runTurn = () => {
+        const [, intents] = state.turns.shift();
         for (const [pid, it] of intents) g.applyIntent(pid, it);
         g.step();
         if (g.tick % 50 === 0) { state.hashes.set(g.tick, g.hash()); if (state.hashes.size > 40) state.hashes.delete(state.hashes.keys().next().value); }
-        renderer.lastTickAt = now;
+      };
+      if (behind > 40) {
+        // far behind (joining / tab was hidden): fast-forward
+        const t0 = performance.now();
+        while (state.turns.length > 2 && performance.now() - t0 < 40) runTurn();
+        state.acc = 0;
+      } else {
+        const rate = behind > 6 ? 2 : behind > 3 ? 1.3 : behind > 1 ? 1.08 : 1;
+        state.acc += dt * rate;
+        let steps = 0;
+        while (state.acc >= TICK_MS && state.turns.length && steps < 6) { runTurn(); state.acc -= TICK_MS; steps++; }
+        if (!state.turns.length) state.acc = Math.min(state.acc, TICK_MS);
       }
+      renderer.tickSpan = TICK_MS;
+      renderer.alpha = state.acc / TICK_MS;
       $('loading').classList.toggle('hidden', state.turns.length < 100);
       if (state.turns.length >= 100) $('loadingTxt').textContent = `Catching up… ${state.turns.length} turns`;
     }
@@ -354,7 +378,7 @@ function updateHud() {
     cm.style.opacity = 1;
     cm.querySelector('.big').textContent = 'THE WAR BEGINS';
     cm.querySelector('.small').textContent = `Expand, build and outlast ${g.players.length - 2} nations`;
-    if (!state.spawnFocused && p.spawnTile >= 0) { state.spawnFocused = true; renderer.focusTile(p.spawnTile, Math.max(renderer.cam.z, 3)); }
+    if (!state.spawnFocused && p.spawnTile >= 0) { state.spawnFocused = true; renderer.glideTo((p.spawnTile % g.w) + 0.5, Math.floor(p.spawnTile / g.w) + 0.5, Math.max(renderer.cam.z, 3)); }
   } else cm.style.opacity = 0;
 
   // stats
@@ -365,6 +389,13 @@ function updateHud() {
   $('goldTxt').textContent = fmt(p.gold);
   $('goldRate').textContent = '+' + fmt(p.goldRate) + '/s';
   $('sendsTxt').textContent = fmt(p.troops * state.ratio);
+  const rf = $('reinforceBtn');
+  const rfWait = Math.max(0, p.reinforceAt - g.tick);
+  const rfErr = g.reinforceState(p);
+  rf.classList.toggle('ready', !rfErr);
+  rf.classList.toggle('poor', p.gold < REINFORCE_COST);
+  rf.querySelector('.rf-sub').textContent = rfWait > 0 ? `${Math.ceil(rfWait / 10)}s` : fmt(REINFORCE_COST);
+  rf.style.setProperty('--cd', rfWait > 0 ? (rfWait / REINFORCE_COOLDOWN) * 100 + '%' : '0%');
 
   for (const b of $('buildBar').children) {
     const id = b.dataset.id;
@@ -583,11 +614,12 @@ function shipAt(t) {
 }
 
 const pointers = new Map();
-let pinchDist = 0, downAt = null;
+let pinchDist = 0, downAt = null, dragVel = { x: 0, y: 0, t: 0 };
 canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (pointers.size === 1) { downAt = { x: e.clientX, y: e.clientY, button: e.button, time: performance.now() }; state.dragging = false; }
+  renderer.stopCamera();
+  if (pointers.size === 1) { downAt = { x: e.clientX, y: e.clientY, button: e.button, time: performance.now() }; state.dragging = false; dragVel = { x: 0, y: 0, t: performance.now() }; }
   if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinchDist = Math.hypot(a.x - b.x, a.y - b.y); downAt = null; }
 });
 canvas.addEventListener('pointermove', (e) => {
@@ -605,7 +637,12 @@ canvas.addEventListener('pointermove', (e) => {
   }
   const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
   if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 6) state.dragging = true;
-  if (state.dragging) renderer.pan(dx, dy);
+  if (state.dragging) {
+    renderer.pan(dx, dy);
+    const tnow = performance.now(), ddt = Math.max(1, tnow - dragVel.t);
+    const k = Math.min(1, ddt / 60);
+    dragVel = { x: dragVel.x * (1 - k) + (dx / ddt) * 1000 * k, y: dragVel.y * (1 - k) + (dy / ddt) * 1000 * k, t: tnow };
+  }
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 });
 const endPointer = (e) => {
@@ -615,6 +652,7 @@ const endPointer = (e) => {
     if (downAt.button === 2) { cancelModes(); }
     else if (state.mode === 'game') clickTile(renderer.tileAt(e.clientX, e.clientY), e.shiftKey);
   }
+  if (state.dragging && pointers.size === 0 && performance.now() - dragVel.t < 80 && Math.hypot(dragVel.x, dragVel.y) > 150) renderer.vel = { x: dragVel.x, y: dragVel.y };
   if (pointers.size === 0) { downAt = null; setTimeout(() => (state.dragging = false), 0); }
 };
 canvas.addEventListener('pointerup', endPointer);
@@ -623,7 +661,7 @@ canvas.addEventListener('pointerleave', () => { state.hoverTile = -1; });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
-  renderer.zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0015));
+  renderer.smoothZoom(e.clientX, e.clientY, Math.exp(-Math.max(-300, Math.min(300, e.deltaY)) * 0.0022));
 }, { passive: false });
 
 function cancelModes() {
@@ -644,21 +682,28 @@ window.addEventListener('keydown', (e) => {
   }
   if (k === ' ') { e.preventDefault(); centerOnMe(); }
   if (k === 'l') toggleBoard();
+  if (k === 'r') buyReinforcements();
   if (k === 'h') $('help').classList.toggle('hidden');
 });
 
 function centerOnMe() {
   const p = myPlayer();
   if (!p || !p.tiles) return;
-  const w = state.game.w;
-  renderer.cam.x = p.sumX / p.tiles; renderer.cam.y = p.sumY / p.tiles;
-  renderer.cam.z = Math.max(renderer.cam.z, 2.5);
-  renderer.clampCam();
+  renderer.glideTo(p.sumX / p.tiles, p.sumY / p.tiles, Math.max(renderer.cam.z, 2.5));
 }
 function toggleBoard() {
   $('leaderboard').classList.toggle('hidden');
   state.dirtyRank = true;
 }
+
+function buyReinforcements() {
+  const g = state.game, p = myPlayer();
+  if (!g || !p) return;
+  const err = g.reinforceState(p);
+  if (err) return toast(err);
+  sendIntent({ t: 'reinforce' });
+}
+$('reinforceBtn').onclick = buyReinforcements;
 
 $('attacks').addEventListener('click', (e) => {
   const b = e.target.closest('[data-retreat]');

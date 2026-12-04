@@ -6,8 +6,9 @@ import { DurableObject } from 'cloudflare:workers';
 import { ASSETS, BUILD_ID } from './assets.gen.js';
 
 const TICK_MS = 100;
-const PUBLIC_WINDOW = 30000;
 const MAX_PLAYERS = 16;
+const MIN_PLAYERS = 2;          // a match never starts with fewer humans than this
+const PUBLIC_COUNTDOWN = 20000; // public lobby countdown once enough players joined
 const CODE_RE = /^[A-Z0-9]{4,12}$/;
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
@@ -31,11 +32,9 @@ export default {
       return stub.fetch(req);
     }
     if (url.pathname === '/api/quick') {
-      // Public matches are bucketed in 30s windows; everyone in the same window plays together.
-      const now = Date.now();
-      let k = Math.floor(now / PUBLIC_WINDOW);
-      if ((k + 1) * PUBLIC_WINDOW - now < 10000) k++;
-      return json({ room: 'P' + k, startAt: (k + 1) * PUBLIC_WINDOW });
+      // One matchmaker hands out the public lobby that is currently filling up.
+      const mm = env.MATCH.get(env.MATCH.idFromName('main'));
+      return json({ room: await mm.current() });
     }
     if (url.pathname === '/api/new') return json({ room: randomCode() });
     return serveAsset(req, url);
@@ -69,6 +68,16 @@ function serveAsset(req, url) {
   return new Response(body, { headers });
 }
 
+// Tracks the public lobby currently accepting players.
+export class Matchmaker extends DurableObject {
+  constructor(ctx, env) { super(ctx, env); this.code = null; }
+  async current() {
+    if (!this.code) this.code = 'P' + Date.now().toString().slice(-10) + Math.floor(Math.random() * 10);
+    return this.code;
+  }
+  async closed(code) { if (this.code === code) this.code = null; }
+}
+
 export class GameRoom extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -100,10 +109,7 @@ export class GameRoom extends DurableObject {
     if (!this.code) {
       this.code = code;
       this.isPublic = code.startsWith('P') && /^P\d+$/.test(code);
-      if (this.isPublic) {
-        this.startAt = (Number(code.slice(1)) + 1) * PUBLIC_WINDOW;
-        this.settings = { nations: 50, difficulty: 'medium', duration: 30 };
-      }
+      if (this.isPublic) this.settings = { nations: 50, difficulty: 'medium', duration: 30 };
     }
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
@@ -127,10 +133,35 @@ export class GameRoom extends DurableObject {
   }
 
   hostIndex() { return this.players.findIndex((p) => p.ws); }
+  online() { return this.players.filter((p) => p.ws).length; }
+
+  // Public lobbies count down only while at least MIN_PLAYERS are connected.
+  updateCountdown() {
+    if (!this.isPublic || this.phase !== 'lobby') return;
+    const n = this.online();
+    if (n >= MIN_PLAYERS && !this.startTimer) {
+      this.startAt = Date.now() + PUBLIC_COUNTDOWN;
+      this.startTimer = setTimeout(() => this.startGame(), PUBLIC_COUNTDOWN);
+    } else if (n < MIN_PLAYERS && this.startTimer) {
+      clearTimeout(this.startTimer);
+      this.startTimer = null;
+      this.startAt = 0;
+    }
+    if (n >= MAX_PLAYERS && this.startTimer && this.startAt - Date.now() > 3000) {
+      clearTimeout(this.startTimer);
+      this.startAt = Date.now() + 3000;
+      this.startTimer = setTimeout(() => this.startGame(), 3000);
+    }
+  }
+
+  closeMatchmaking() {
+    if (!this.isPublic) return;
+    try { this.env.MATCH.get(this.env.MATCH.idFromName('main')).closed(this.code); } catch {}
+  }
 
   lobbyState() {
     return {
-      t: 'lobby', code: this.code, public: this.isPublic, startAt: this.startAt, settings: this.settings,
+      t: 'lobby', code: this.code, public: this.isPublic, startAt: this.startTimer ? this.startAt : 0, minPlayers: MIN_PLAYERS, settings: this.settings,
       players: this.players.map((p) => ({ name: p.name, online: !!p.ws })), host: this.hostIndex(), now: Date.now(),
     };
   }
@@ -156,6 +187,7 @@ export class GameRoom extends DurableObject {
       if ([10, 20, 30, 45, 60].includes(s.duration)) this.settings.duration = s.duration;
       this.sendLobby();
     } else if (m.t === 'start' && this.phase === 'lobby' && !this.isPublic && idx === this.hostIndex()) {
+      if (this.online() < MIN_PLAYERS) return this.send(conn.ws, { t: 'notice', text: `At least ${MIN_PLAYERS} players are needed to start` });
       this.startGame();
     } else if (m.t === 'intent' && this.phase === 'game') {
       const now = Date.now();
@@ -184,11 +216,9 @@ export class GameRoom extends DurableObject {
     }
     if (this.phase === 'lobby') {
       if (!conn.player) return this.send(conn.ws, { t: 'error', error: 'Room is full' });
+      this.updateCountdown();
       this.sendLobby();
-      if (this.isPublic && !this.startTimer) {
-        const wait = Math.max(0, this.startAt - Date.now());
-        this.startTimer = setTimeout(() => this.startGame(), wait);
-      }
+      if (this.isPublic && this.players.length >= MAX_PLAYERS) this.closeMatchmaking();
     } else {
       // (re)join a running game: send config and every turn so far
       const you = conn.player ? this.players.indexOf(conn.player) + 1 : 0;
@@ -204,6 +234,7 @@ export class GameRoom extends DurableObject {
       p.ws = null;
       if (this.phase === 'lobby') {
         if (!p.token || this.isPublic) this.players.splice(this.players.indexOf(p), 1);
+        this.updateCountdown();
         this.sendLobby();
       }
     }
@@ -221,9 +252,10 @@ export class GameRoom extends DurableObject {
   startGame() {
     if (this.phase !== 'lobby') return;
     if (this.startTimer) { clearTimeout(this.startTimer); this.startTimer = null; }
-    // drop players who left before the start
+    // drop players who left before the start; never start with fewer than MIN_PLAYERS
+    if (this.online() < MIN_PLAYERS) { this.startAt = 0; this.sendLobby(); return; }
     this.players = this.players.filter((p) => p.ws);
-    if (!this.players.length) { this.reset(); return; }
+    this.closeMatchmaking();
     this.phase = 'game';
     this.cfg = {
       seed: (crypto.getRandomValues(new Uint32Array(1))[0] >>> 0) || 1,

@@ -53,7 +53,7 @@
       </div>
 
       <div class="tab-body hidden" id="tab-multi">
-        <button class="big-btn" id="quickPlay">Quick Match <small>public game, starts every 30s</small></button>
+        <button class="big-btn" id="quickPlay">Quick Match <small>public game · starts once 2+ players join</small></button>
         <div class="row">
           <button class="mid-btn" id="createRoom">Create private room</button>
         </div>
@@ -136,6 +136,7 @@
         <div class="stat"><svg viewBox="0 0 24 24" class="ic gold"><circle cx="12" cy="12" r="8"/><path d="M12 8v8M9.5 10h4a1.5 1.5 0 0 1 0 3h-3a1.5 1.5 0 0 0 0 3h4"/></svg>
           <div class="stat-col"><div><b id="goldTxt">0</b> <span class="rate" id="goldRate">+0/s</span></div></div>
         </div>
+        <button id="reinforceBtn" title="Reinforcements (R): pay 100K gold for +20% of your max troops. Every 30s."><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span class="rf-col"><span class="rf-main">+20% troops</span><span class="rf-sub">100K</span></span></button>
         <div class="ratios" id="ratios"></div>
         <div class="sends"><span>Sends</span><b id="sendsTxt">0</b></div>
       </div>
@@ -153,13 +154,14 @@
         <li><b>Attack:</b> click unclaimed land or a neighbouring nation to send troops. The percentage buttons set how many of your troops you send.</li>
         <li><b>Invade by sea:</b> click land across the water and a transport boat sails there automatically (max 3 at a time).</li>
         <li><b>Troops</b> regrow over time — faster when you're below your maximum. Bigger territory and <b>Cities</b> raise the maximum.</li>
+        <li><b>Reinforcements:</b> pay 100K gold to instantly add 20% of your max troops — once every 30 seconds.</li>
         <li><b>Gold</b> comes from land, <b>Factories</b> and <b>Ports</b>. Ports also send trade ships to other nations.</li>
         <li><b>Defense Towers</b> triple the cost of attacking land nearby. <b>Air Defense</b> shoots down incoming missiles.</li>
         <li><b>Missile Launchers</b> fire Atom and Hydrogen bombs that wipe out territory, troops and buildings.</li>
         <li><b>Battleships</b> are built near your ports and sink enemy boats. Click one, then click water to move it.</li>
         <li><b>Win</b> by controlling 80% of the world's land, or by holding the most when time runs out.</li>
       </ul>
-      <p class="keys">Keys: <kbd>1</kbd>–<kbd>9</kbd> build · <kbd>Q</kbd>/<kbd>E</kbd> attack % · <kbd>Space</kbd> center · <kbd>L</kbd> leaderboard · <kbd>Esc</kbd> cancel</p>
+      <p class="keys">Keys: <kbd>1</kbd>–<kbd>9</kbd> build · <kbd>Q</kbd>/<kbd>E</kbd> attack % · <kbd>R</kbd> reinforcements · <kbd>Space</kbd> center · <kbd>L</kbd> leaderboard · <kbd>Esc</kbd> cancel</p>
       <button class="big-btn" id="closeHelp">Got it</button>
     </div>
   </div>

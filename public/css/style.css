@@ -116,7 +116,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 #nukeInfo .hint { color: var(--green); margin-top: 6px; font-size: 12px; }
 #nukeInfo .warn { color: #ff6b5a !important; }
 
-#toast { position: absolute; left: 50%; bottom: 150px; transform: translateX(-50%); background: rgba(150, 30, 30, 0.92); padding: 8px 16px; border-radius: 10px; font-weight: 600; font-size: 14px; opacity: 0; transition: opacity 0.3s; pointer-events: none; }
+#toast { position: absolute; left: 50%; bottom: 200px; transform: translateX(-50%); background: rgba(150, 30, 30, 0.92); padding: 8px 16px; border-radius: 10px; font-weight: 600; font-size: 14px; opacity: 0; transition: opacity 0.3s; pointer-events: none; }
 #toast.show { opacity: 1; }
 
 #dock { position: absolute; left: 50%; bottom: max(10px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; width: max-content; max-width: calc(100vw - 16px); }
@@ -182,7 +182,7 @@ kbd { background: rgba(255,255,255,0.1); border-radius: 5px; padding: 1px 6px; f
   .bitem img { width: 28px; height: 28px; }
   .bitem .cost { font-size: 10px; }
   .panel { top: 110px; }
-  #toast { bottom: 190px; }
+  #toast { bottom: 250px; }
 }
 
 #attacks { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
@@ -191,3 +191,14 @@ kbd { background: rgba(255,255,255,0.1); border-radius: 5px; padding: 1px 6px; f
 .atk.def { border-color: rgba(74,163,255,0.6); }
 .atk.def b { color: #8fd0ff; }
 .atk button { width: 20px; height: 20px; border-radius: 6px; background: rgba(255,255,255,0.08); font-size: 12px; line-height: 1; }
+
+#reinforceBtn { position: relative; overflow: hidden; display: flex; align-items: center; gap: 6px; padding: 6px 10px 6px 8px; border-radius: 12px; background: rgba(74,163,255,0.12); border: 1px solid rgba(74,163,255,0.35); color: #b9dcff; --cd: 0%; }
+#reinforceBtn::after { content: ''; position: absolute; left: 0; bottom: 0; height: 3px; width: var(--cd); background: #4aa3ff; transition: width 0.1s linear; }
+#reinforceBtn svg { width: 18px; height: 18px; stroke-width: 3; }
+#reinforceBtn .rf-col { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.1; }
+#reinforceBtn .rf-main { font-size: 12px; font-weight: 800; }
+#reinforceBtn .rf-sub { font-size: 11px; font-weight: 700; color: var(--accent-2); }
+#reinforceBtn:not(.ready) { opacity: 0.55; }
+#reinforceBtn.ready { background: rgba(74,163,255,0.22); box-shadow: 0 0 0 1px rgba(74,163,255,0.5), 0 0 14px rgba(74,163,255,0.25); }
+#reinforceBtn.poor .rf-sub { color: #ff7b6b; }
+@media (max-width: 760px) { #reinforceBtn { padding: 5px 8px; } #reinforceBtn .rf-main { font-size: 11px; } }

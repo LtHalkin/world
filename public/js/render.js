@@ -101,8 +101,14 @@ export class Renderer {
     this.terrCanvas = tc;
     this.terrImg = this.terrCtx.createImageData(w, h);
     this.buf = new Uint32Array(this.terrImg.data.buffer);
+    this.shown = Uint16Array.from(game.owner);   // owner as currently displayed
+    this.queue = [];                             // [tile, revealAt] staggered reveals
+    this.qHead = 0;
+    this.fading = new Map();                     // tile -> reveal time (glow fade)
     for (let t = 0; t < w * h; t++) this.px(t);
     game.changed.length = 0;
+    this.camTarget = null;
+    this.vel = null;
     this.dirty = true;
     this.fx = [];
     this.labels.clear();
@@ -112,28 +118,105 @@ export class Renderer {
 
   pack(c, a) { return ((a << 24) | (c[2] << 16) | (c[1] << 8) | c[0]) >>> 0; }
 
-  px(t) {
-    const g = this.game, o = g.owner[t];
-    if (!o) { this.buf[t] = 0; return; }
-    const w = g.w, x = t % w, y = (t / w) | 0, O = g.owner;
+  px(t, glow = 0) {
+    const g = this.game, O = this.shown, o = O[t];
+    if (!o) { this.buf[t] = 0; this.touch(t); return; }
+    const w = g.w, x = t % w, y = (t / w) | 0;
     const border = (x > 0 && O[t - 1] !== o) || (x < w - 1 && O[t + 1] !== o) || (y > 0 && O[t - w] !== o) || (y < g.h - 1 && O[t + w] !== o);
-    this.buf[t] = border ? this.border[o] : this.fill[o];
+    let c = border ? this.border[o] : this.fill[o];
+    if (glow > 0) {
+      // freshly conquered land glows brighter, then settles to its normal colour
+      const r = c & 255, gg = (c >>> 8) & 255, b = (c >>> 16) & 255, a = c >>> 24;
+      const k = glow * 0.42;
+      c = (((Math.min(255, a + (255 - a) * glow)) << 24) | ((b + (255 - b) * k) << 16) | ((gg + (255 - gg) * k) << 8) | (r + (255 - r) * k)) >>> 0;
+    }
+    this.buf[t] = c;
+    this.touch(t);
   }
 
-  syncTerritory() {
-    const g = this.game, ch = g.changed, w = g.w;
-    if (!ch.length) return;
-    for (const t of ch) {
-      this.px(t);
-      const x = t % w;
-      if (x > 0) this.px(t - 1);
-      if (x < w - 1) this.px(t + 1);
-      if (t >= w) this.px(t - w);
-      if (t + w < g.n) this.px(t + w);
-    }
-    ch.length = 0;
-    this.dirty = true;
+  touch(t) {
+    const w = this.game.w, x = t % w, y = (t / w) | 0;
+    if (x < this.dx0) this.dx0 = x; if (x > this.dx1) this.dx1 = x;
+    if (y < this.dy0) this.dy0 = y; if (y > this.dy1) this.dy1 = y;
   }
+
+  reveal(t, now, glow) {
+    const g = this.game, w = g.w, x = t % w;
+    this.shown[t] = g.owner[t];
+    if (glow && this.shown[t]) this.fading.set(t, now); else this.fading.delete(t);
+    this.px(t, glow ? 1 : 0);
+    if (x > 0 && !this.fading.has(t - 1)) this.px(t - 1);
+    if (x < w - 1 && !this.fading.has(t + 1)) this.px(t + 1);
+    if (t >= w && !this.fading.has(t - w)) this.px(t - w);
+    if (t + w < g.n && !this.fading.has(t + w)) this.px(t + w);
+  }
+
+  // Ownership changes from the last tick(s) are revealed one by one across the
+  // following tick interval (in conquest order), so fronts advance smoothly
+  // instead of jumping 10 times a second.
+  syncTerritory(now) {
+    const g = this.game, ch = g.changed;
+    this.dx0 = 1e9; this.dy0 = 1e9; this.dx1 = -1; this.dy1 = -1;
+    if (ch.length) {
+      const backlog = this.queue.length - this.qHead;
+      if (ch.length + backlog > 12000) {
+        // huge batch (catch-up, nukes, spawn): show immediately
+        for (let i = this.qHead; i < this.queue.length; i++) this.reveal(this.queue[i][0], now, false);
+        for (const t of ch) this.reveal(t, now, false);
+        this.queue = []; this.qHead = 0;
+      } else {
+        const span = this.tickSpan || TICK_MS;
+        const start = Math.max(now, backlog ? this.queue[this.queue.length - 1][1] : now);
+        const n = ch.length;
+        for (let i = 0; i < n; i++) this.queue.push([ch[i], start + (span * i) / n]);
+      }
+      ch.length = 0;
+    }
+    const Q = this.queue;
+    while (this.qHead < Q.length && Q[this.qHead][1] <= now) this.reveal(Q[this.qHead++][0], now, true);
+    if (this.qHead > 4096) { this.queue = Q.slice(this.qHead); this.qHead = 0; }
+    for (const [t, t0] of this.fading) {
+      const k = 1 - (now - t0) / 450;
+      if (k <= 0) { this.fading.delete(t); this.px(t); }
+      else this.px(t, k * k);
+    }
+    if (this.dx1 >= 0) {
+      this.terrCtx.putImageData(this.terrImg, 0, 0, this.dx0, this.dy0, this.dx1 - this.dx0 + 1, this.dy1 - this.dy0 + 1);
+    }
+  }
+
+  // ---------------------------------------------------------------- smooth camera
+  updateCamera(dt) {
+    const s = dt / 1000;
+    if (this.zoomGoal) {
+      const zg = this.zoomGoal;
+      const f = 1 - Math.exp(-s * 14);
+      const nz = this.cam.z * Math.pow(zg.z / this.cam.z, f);
+      this.zoomAt(zg.sx, zg.sy, nz / this.cam.z, true);
+      if (Math.abs(Math.log(zg.z / this.cam.z)) < 0.002 || this.cam.z <= this.minZ || this.cam.z >= 40) this.zoomGoal = null;
+    }
+    if (this.vel) {
+      this.pan(this.vel.x * s, this.vel.y * s);
+      const decay = Math.exp(-s * 5);
+      this.vel.x *= decay; this.vel.y *= decay;
+      if (Math.hypot(this.vel.x, this.vel.y) < 8) this.vel = null;
+    }
+    if (this.camTarget) {
+      const t = this.camTarget, f = 1 - Math.exp(-s * 6);
+      this.cam.x += (t.x - this.cam.x) * f; this.cam.y += (t.y - this.cam.y) * f;
+      if (t.z) this.cam.z *= Math.pow(t.z / this.cam.z, f);
+      this.clampCam();
+      if (Math.hypot(t.x - this.cam.x, t.y - this.cam.y) < 0.05 && (!t.z || Math.abs(t.z - this.cam.z) < 0.01)) this.camTarget = null;
+    }
+  }
+  smoothZoom(sx, sy, factor) {
+    const base = this.zoomGoal ? this.zoomGoal.z : this.cam.z;
+    const z = Math.max(this.minZ, Math.min(40, base * factor));
+    this.zoomGoal = { z, sx, sy };
+    this.camTarget = null;
+  }
+  glideTo(x, y, z) { this.camTarget = { x, y, z }; this.vel = null; }
+  stopCamera() { this.zoomGoal = null; this.camTarget = null; this.vel = null; }
 
   // ---------------------------------------------------------------- camera
   fitWorld() {
@@ -219,6 +302,8 @@ export class Renderer {
   // ---------------------------------------------------------------- frame
   draw(ui) {
     const ctx = this.ctx, g = this.game, now = performance.now();
+    this.updateCamera(Math.min(100, now - (this.lastDraw || now)));
+    this.lastDraw = now;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.fillStyle = '#1c4a72';
     ctx.fillRect(0, 0, this.vw, this.vh);
@@ -230,14 +315,14 @@ export class Renderer {
     ctx.drawImage(this.terrainCanvas, ox, oy, this.map.w * z, this.map.h * z);
     ctx.imageSmoothingEnabled = false;
     if (!g) return;
-    this.syncTerritory();
     if (this.dirty) { this.terrCtx.putImageData(this.terrImg, 0, 0); this.dirty = false; }
+    this.syncTerritory(now);
     ctx.drawImage(this.terrCanvas, ox, oy, g.w * z, g.h * z);
 
     for (const f of g.fx) this.fx.push({ ...f, t0: now });
     g.fx.length = 0;
 
-    const alpha = Math.min(1, (now - this.lastTickAt) / TICK_MS);
+    const alpha = Math.max(0, Math.min(1, this.alpha ?? 0));
     const w = g.w;
 
     // placement preview radii (under icons)
@@ -442,6 +527,17 @@ export class Renderer {
         ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
         ctx.strokeStyle = `rgba(255,220,120,${1 - age / 0.35})`; ctx.lineWidth = 2; ctx.stroke();
         ctx.beginPath(); ctx.arc(bx, by, 3 + age * 20, 0, Math.PI * 2); ctx.fillStyle = `rgba(255,150,60,${1 - age / 0.35})`; ctx.fill();
+        return true;
+      }
+      if (f.kind === 'reinforce') {
+        if (age > 2 || f.owner !== this.me) return false;
+        const L = this.labels.get(f.owner);
+        if (!L) return age < 2;
+        const [sx, sy] = this.toScreen(L.x, L.y);
+        const a = 1 - age / 2;
+        ctx.font = '800 18px Rubik, sans-serif'; ctx.textAlign = 'center';
+        ctx.lineWidth = 4; ctx.strokeStyle = `rgba(0,0,0,${0.6 * a})`; ctx.fillStyle = `rgba(143,208,255,${a})`;
+        ctx.strokeText('+' + fmt(f.amount) + ' troops', sx, sy - 30 - age * 30); ctx.fillText('+' + fmt(f.amount) + ' troops', sx, sy - 30 - age * 30);
         return true;
       }
       if (f.kind === 'gold') {

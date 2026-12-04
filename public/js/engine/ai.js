@@ -92,6 +92,8 @@ export function botThink(g, p) {
   }
 
   const max = g.maxTroops(p);
+  // stronger bots buy reinforcements when rich and low on troops
+  if (D.nukes.length && p.gold > 600000 && p.troops < max * 0.5 && rng.next() < 0.5) g.reinforce(p);
   if (p.troops < max * D.ready) return;
 
   // expand into free land first
