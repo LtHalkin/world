@@ -16,61 +16,59 @@
   <canvas id="game"></canvas>
   <div id="vignette"></div>
 
-  <!-- ============ MAIN MENU ============ -->
+  <!-- ============ MAIN MENU (homepage) ============ -->
   <section id="menu" class="screen">
-    <div class="menu-wrap">
-      <div class="menu-hero">
-        <div class="badge-line"><span class="dot"></span> Live world · up to 140 nations</div>
-        <h1 class="logo">TERRA<span>CONQUEST</span></h1>
-        <p class="hero-sub">Expand your borders, forge alliances, build an empire of cities and ports — and when diplomacy fails, launch the missiles.</p>
-        <ul class="feature-list">
-          <li><i data-icon="city"></i>Cities, factories & ports — upgrade them to level 10</li>
-          <li><i data-icon="train"></i>Factories lay railways — every train brings home gold</li>
-          <li><i data-icon="ally"></i>Alliances, gold requests and betrayals</li>
-          <li><i data-icon="atom"></i>Air defense, battleships & atom bombs</li>
-          <li><i data-icon="chat"></i>Multiplayer with live chat</li>
-        </ul>
-      </div>
-      <div class="menu-card">
-        <label class="field">
-          <span>Commander name</span>
-          <input id="nameInput" maxlength="20" placeholder="Your name" autocomplete="off">
+    <div class="home">
+      <header class="home-brand">
+        <h1 class="logo home-logo">TERRA<span>CONQUEST</span></h1>
+        <p class="home-tagline">Build cities, connect them by rail and decide who to trust.</p>
+      </header>
+      <div class="home-panel">
+        <label class="home-field">
+          <span class="home-label">Commander name</span>
+          <input id="nameInput" maxlength="20" placeholder="Your name" autocomplete="nickname" autocapitalize="words" autocorrect="off" spellcheck="false" enterkeyhint="done">
         </label>
-        <div class="tabs">
-          <button class="tab active" data-tab="single">Singleplayer</button>
-          <button class="tab" data-tab="multi">Multiplayer</button>
+        <div class="tabs home-tabs" role="tablist" aria-label="Game mode">
+          <button class="tab active" data-tab="single" role="tab" aria-selected="true" aria-controls="tab-single">Singleplayer</button>
+          <button class="tab" data-tab="multi" role="tab" aria-selected="false" aria-controls="tab-multi">Multiplayer</button>
         </div>
-        <div class="tab-body" id="tab-single">
-          <div class="opt-group">
-            <span class="opt-label">Bot difficulty</span>
-            <div class="seg" id="spDifficulty">
-              <button data-v="easy">Easy</button><button data-v="medium" class="on">Medium</button><button data-v="hard">Hard</button><button data-v="insane">Insane</button>
+        <div class="home-modes">
+          <div class="tab-body" id="tab-single" role="tabpanel">
+            <div class="home-opt">
+              <span class="home-label">Bot difficulty</span>
+              <div class="seg" id="spDifficulty">
+                <button data-v="easy">Easy</button><button data-v="medium" class="on">Medium</button><button data-v="hard">Hard</button><button data-v="insane">Insane</button>
+              </div>
+            </div>
+            <div class="home-opt">
+              <span class="home-label">Nations</span>
+              <div class="seg" id="spNations">
+                <button data-v="20">20</button><button data-v="40">40</button><button data-v="60" class="on">60</button><button data-v="100">100</button><button data-v="140">All</button>
+              </div>
+            </div>
+            <div class="home-opt">
+              <span class="home-label">Match length</span>
+              <div class="seg" id="spDuration">
+                <button data-v="10">10m</button><button data-v="20">20m</button><button data-v="30" class="on">30m</button><button data-v="45">45m</button>
+              </div>
+            </div>
+            <button class="big-btn home-launch" id="playSingle">Deploy</button>
+          </div>
+          <div class="tab-body hidden" id="tab-multi" role="tabpanel">
+            <button class="big-btn home-launch" id="quickPlay">Quick Match <small>Public · starts once 2+ players join</small></button>
+            <div class="home-friends">
+              <span class="home-label">Play with friends</span>
+              <button class="mid-btn" id="createRoom">Create private room</button>
+              <div class="join-row">
+                <input id="codeInput" maxlength="12" placeholder="Room code" aria-label="Room code" aria-describedby="joinError" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="go">
+                <button class="mid-btn" id="joinRoom">Join</button>
+              </div>
+              <p class="home-error" id="joinError" role="alert"></p>
             </div>
           </div>
-          <div class="opt-group">
-            <span class="opt-label">Nations</span>
-            <div class="seg" id="spNations">
-              <button data-v="20">20</button><button data-v="40">40</button><button data-v="60" class="on">60</button><button data-v="100">100</button><button data-v="140">All</button>
-            </div>
-          </div>
-          <div class="opt-group">
-            <span class="opt-label">Match length</span>
-            <div class="seg" id="spDuration">
-              <button data-v="10">10m</button><button data-v="20">20m</button><button data-v="30" class="on">30m</button><button data-v="45">45m</button>
-            </div>
-          </div>
-          <button class="big-btn" id="playSingle">Deploy</button>
         </div>
-        <div class="tab-body hidden" id="tab-multi">
-          <button class="big-btn" id="quickPlay">Quick Match <small>public · starts once 2+ players join</small></button>
-          <div class="divider"><span>or play with friends</span></div>
-          <button class="mid-btn" id="createRoom">Create private room</button>
-          <div class="join-row">
-            <input id="codeInput" maxlength="12" placeholder="ROOM CODE" autocomplete="off">
-            <button class="mid-btn" id="joinRoom">Join</button>
-          </div>
-        </div>
-        <p class="foot"><kbd>Click</kbd> attack · <kbd>Right-click</kbd> actions · <kbd>Drag</kbd> move · <kbd>Scroll</kbd> zoom</p>
+        <p class="home-hints home-hints-pointer"><span><kbd>Click</kbd> attack</span><span><kbd>Right-click</kbd> actions</span><span><kbd>Drag</kbd> move</span><span><kbd>Scroll</kbd> zoom</span></p>
+        <p class="home-hints home-hints-touch"><span><kbd>Tap</kbd> attack</span><span><kbd>Hold</kbd> actions</span><span><kbd>Drag</kbd> move</span><span><kbd>Pinch</kbd> zoom</span></p>
       </div>
     </div>
   </section>

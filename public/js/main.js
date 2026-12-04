@@ -59,7 +59,6 @@ const playerName = () => {
   localStorage.setItem('tc_name', n);
   return n;
 };
-for (const i of document.querySelectorAll('.feature-list i[data-icon]')) i.innerHTML = `<img alt="" src="${iconDataURL(i.dataset.icon, 64, null)}">`;
 
 function segValue(id) { return $(id).querySelector('.on')?.dataset.v; }
 function setSeg(id, v) { for (const b of $(id).querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === String(v)); }
@@ -78,7 +77,7 @@ for (const id of ['spDifficulty', 'spNations', 'spDuration']) {
 }
 for (const tab of document.querySelectorAll('.tab')) {
   tab.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === tab));
+    document.querySelectorAll('.tab').forEach((t) => { t.classList.toggle('active', t === tab); t.setAttribute('aria-selected', String(t === tab)); });
     $('tab-single').classList.toggle('hidden', tab.dataset.tab !== 'single');
     $('tab-multi').classList.toggle('hidden', tab.dataset.tab !== 'multi');
   });
@@ -90,6 +89,7 @@ function showScreen(name) {
   $('hud').classList.toggle('hidden', name !== 'game');
   $('modal').classList.add('hidden');
   document.body.classList.toggle('ingame', name === 'game');
+  document.body.classList.toggle('home', name === 'menu');
   $('chat').classList.toggle('hidden', !state.net || name === 'menu');
   closeCtx();
   state.mode = name;
@@ -119,9 +119,13 @@ $('createRoom').onclick = async () => {
 };
 $('joinRoom').onclick = () => {
   const code = $('codeInput').value.trim().toUpperCase();
-  if (/^[A-Z0-9]{4,12}$/.test(code)) joinRoom(code);
+  const ok = /^[A-Z0-9]{4,12}$/.test(code);
+  $('joinError').textContent = ok ? '' : 'Enter a valid room code (4–12 letters or numbers)';
+  $('codeInput').toggleAttribute('aria-invalid', !ok);
+  if (ok) joinRoom(code);
   else toast('Enter a valid room code');
 };
+$('codeInput').addEventListener('input', () => { $('joinError').textContent = ''; $('codeInput').removeAttribute('aria-invalid'); });
 $('codeInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('joinRoom').click(); });
 $('leaveLobby').onclick = () => leaveToMenu();
 $('copyLink').onclick = () => {
@@ -353,6 +357,8 @@ function frame(now) {
       if (state.turns.length >= 100) $('loadingTxt').textContent = `Catching up… ${state.turns.length} turns`;
     }
     updateHud();
+  } else if (renderer.map && state.mode === 'menu') {
+    homeCamera(now);
   } else if (renderer.map) {
     // slow drift across the world behind the menus
     const t = now / 1000;
@@ -364,6 +370,29 @@ function frame(now) {
   renderer.draw(g ? { hoverTile: state.hoverTile, mode: state.build, valid: buildValid(), upgrade: upgradeTarget() } : null);
   if (g && now - miniAt > 250 && !$('minimapWrap').classList.contains('hidden') && $('minimapWrap').offsetParent) { miniAt = now; renderer.drawMinimap($('minimap')); }
   requestAnimationFrame(frame);
+}
+
+// Homepage composition: Europe, the Mediterranean and North Africa are framed in
+// the open space left by the wordmark and the setup panel, with a very slow sway.
+const HOME_LON = [-13, 40], HOME_LAT = [63, 15];
+function homeCamera(now) {
+  const m = renderer.map, vw = renderer.vw, vh = renderer.vh;
+  const lonX = (lon) => ((lon + 180) / 360) * m.w;
+  const latY = (lat) => ((m.latTop - lat) / (m.latTop - m.latBottom)) * m.h;
+  const bx0 = lonX(HOME_LON[0]), bx1 = lonX(HOME_LON[1]), by0 = latY(HOME_LAT[0]), by1 = latY(HOME_LAT[1]);
+  const brand = document.querySelector('.home-brand').getBoundingClientRect();
+  const panel = document.querySelector('.home-panel').getBoundingClientRect();
+  let r;
+  if (panel.left > vw * 0.4) r = { l: 24, r: panel.left - 32, t: brand.top + brand.height * 0.45, b: vh - 24 }; // side by side
+  else r = { l: 0, r: vw, t: 0, b: Math.max(panel.top, vh * 0.3) };                                           // stacked (phone)
+  const rw = Math.max(80, r.r - r.l), rh = Math.max(80, r.b - r.t);
+  // never magnify past the painted map's native resolution, so coastlines stay crisp
+  const z = Math.min(rw / (bx1 - bx0), rh / (by1 - by0), (renderer.art ? renderer.art.scale : 3) * 0.86);
+  const t = now / 1000;
+  renderer.cam.z = z;
+  renderer.cam.x = (bx0 + bx1) / 2 - ((r.l + r.r) / 2 - vw / 2) / z + Math.sin(t * 0.05) * 2.2;
+  renderer.cam.y = (by0 + by1) / 2 - ((r.t + r.b) / 2 - vh / 2) / z + Math.sin(t * 0.037) * 1.4;
+  renderer.clampCam();
 }
 
 // ------------------------------------------------------------------ dock (build bar + ratios)
