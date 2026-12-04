@@ -88,5 +88,42 @@ ok(g.costFor(A, 'city') > c1, 'next cost scales with levels');
   g2.destroyStruct(g2.structs.get(city)); g2.step();
   ok(!(g2.rails.get(1) || []).some((e) => e.a === city || e.b === city), 'line removed with its station');
 }
+// ---- air defense: radius grows per level; level N stops N missiles per 15 s window
+{
+  const g3 = new Game(map, { seed: 5, humans: [{ name: 'A' }, { name: 'B' }], nations: 3, difficulty: 'easy', duration: 20, spawnSeconds: 1 });
+  g3.applyIntent(1, { t: 'spawn', tile: 150 * g3.w + 520 }); g3.applyIntent(2, { t: 'spawn', tile: 150 * g3.w + 532 });
+  for (let i = 0; i < 20; i++) g3.step();
+  const A3 = g3.players[1], B3 = g3.players[2], w = g3.w;
+  A3.gold = B3.gold = 1e9;
+  const siloT = A3.border.find((t) => !g3.canBuild(A3, 'silo', t)) ?? [...Array(g3.n).keys()].find((t) => g3.owner[t] === 1 && !g3.canBuild(A3, 'silo', t));
+  const samT = [...Array(g3.n).keys()].find((t) => g3.owner[t] === 2 && !g3.canBuild(B3, 'sam', t));
+  ok(g3.build(A3, 'silo', siloT) && g3.build(B3, 'sam', samT), 'silo and SAM built');
+  const sam = g3.structs.get(samT), sx = samT % w, sy = (samT / w) | 0;
+  const fire = (dist) => {
+    for (const s of A3.s.silo) s.cooldown = 0;
+    A3.gold = 1e9;
+    ok(g3.launchNuke(A3, 'atom', sy * w + sx + dist) || g3.launchNuke(A3, 'atom', (sy + dist) * w + sx), 'missile launched at distance ' + dist);
+    const m = g3.units[g3.units.length - 1];
+    g3.units = g3.units.filter((u) => u.type !== 'missile'); // keep the test sites intact
+    return m.intercept >= 0;
+  };
+  ok(g3.samRadius(sam) === 22, 'level 1 radius 22 (about the UK)');
+  ok(fire(10), 'L1 intercepts the 1st missile');
+  ok(!fire(10), 'L1 has no second shot within 15s');
+  for (let i = 0; i < 149; i++) g3.step();
+  ok(!fire(10), 'still reloading just before 15s');
+  g3.step();
+  ok(fire(10), 'reloaded after 15s');
+  ok(!fire(30), 'L1 out of range at 30');
+  for (let i = 0; i < 150; i++) g3.step();
+  B3.gold = 1e9; ok(g3.upgrade(B3, samT), 'SAM upgraded to level 2');
+  ok(g3.samRadius(sam) === 27, 'level 2 radius 27');
+  ok(fire(10) && fire(10), 'L2 intercepts 2 missiles');
+  ok(!fire(10), 'L2 third missile gets through');
+  B3.gold = 1e9; g3.upgrade(B3, samT);
+  ok(fire(10), 'upgrade to L3 adds a shot in the same window');
+  for (let i = 0; i < 150; i++) g3.step();
+  ok(g3.samRadius(sam) === 32 && fire(30), 'L3 reaches 30');
+}
 if (failed) { console.log(failed + ' FAILED'); process.exit(1); }
 console.log('all rules OK');

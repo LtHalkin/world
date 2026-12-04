@@ -1,7 +1,7 @@
 // Deterministic game simulation. Runs identically on every client (lockstep).
 import {
   TERRAIN_COST, DIFFICULTY, BUILDINGS, UNITS_BUY, buildCost, CITY_TROOPS, FACTORY_GOLD, PORT_GOLD,
-  DEFENSE_RADIUS, DEFENSE_MULT, SAM_RADIUS, SAM_COOLDOWN, SILO_COOLDOWN, STRUCT_SPACING, NUKES,
+  DEFENSE_RADIUS, DEFENSE_MULT, SAM_RADIUS, SAM_RADIUS_LEVEL, SAM_RELOAD, SILO_COOLDOWN, STRUCT_SPACING, NUKES,
   BOAT_SPEED, MAX_BOATS, TRADE_INTERVAL, BATTLESHIP, SPAWN_RADIUS, MAX_LEVEL, ALLY_REQUEST_TICKS, GOLD_REQUEST_SHARE, GOLD_REQUEST_COOLDOWN, BETRAYAL_TICKS, BETRAYAL_LOSS, REINFORCE_COST, REINFORCE_SHARE, REINFORCE_COOLDOWN, REINFORCE_CAP, RAIL_RADIUS, RAIL_RADIUS_LEVEL, TRAIN_INTERVAL, TRAIN_SPEED, TRAIN_GOLD, TRAIN_GOLD_LEVEL, MAX_TRAINS, START_TROOPS, START_GOLD, WIN_SHARE, TICKS_PER_SEC,
 } from './constants.js';
 import { RNG, Heap } from './util.js';
@@ -226,8 +226,9 @@ export class Game {
     return best;
   }
   defenseRadius(s) { return DEFENSE_RADIUS + (s.level - 1) * 3; }
-  samRadius(s) { return SAM_RADIUS + (s.level - 1) * 8; }
-  samCooldown(s) { return Math.floor(SAM_COOLDOWN / s.level); }
+  samRadius(s) { return SAM_RADIUS + (s.level - 1) * SAM_RADIUS_LEVEL; }
+  // a level-N site stops N missiles per window; the window starts at its first shot
+  samShotsLeft(s) { return Math.max(0, s.level - (s.shots || 0)); }
   siloCooldown(s) { return Math.floor(SILO_COOLDOWN / s.level); }
 
   // ------------------------------------------------------------------ alliances
@@ -593,7 +594,7 @@ export class Game {
     if (type === 'battleship') return this.buildBattleship(p, tile);
     if (this.canBuild(p, type, tile)) return false;
     p.gold -= this.costFor(p, type);
-    const s = { id: this.nextId++, type, owner: p.id, tile, cooldown: 0, timer: this.nextId % TRADE_INTERVAL, level: 1 };
+    const s = { id: this.nextId++, type, owner: p.id, tile, cooldown: 0, timer: this.nextId % TRADE_INTERVAL, level: 1, shots: 0 };
     this.structs.set(tile, s);
     p.s[type].push(s);
     p.lv[type] += 1;
@@ -798,9 +799,14 @@ export class Game {
     const m = { id: this.nextId++, type: 'missile', kind, owner: p.id, from: silo.tile, to: tile, t: 0, dur, intercept: -1 };
     // air defense
     for (const s of this.structs.values()) {
-      if (s.type !== 'sam' || s.owner === p.id || s.cooldown > 0 || this.allied(s.owner, p.id)) continue;
+      if (s.type !== 'sam' || s.owner === p.id || !this.samShotsLeft(s) || this.allied(s.owner, p.id)) continue;
       const sx = (s.tile % w) - (tile % w), sy = ((s.tile / w) | 0) - ((tile / w) | 0), r = this.samRadius(s);
-      if (sx * sx + sy * sy <= r * r) { s.cooldown = this.samCooldown(s); m.intercept = Math.floor(dur * 0.78); m.sam = s.tile; m.samOwner = s.owner; break; }
+      if (sx * sx + sy * sy <= r * r) {
+        if (!s.shots) s.cooldown = SAM_RELOAD;
+        s.shots = (s.shots || 0) + 1;
+        m.intercept = Math.floor(dur * 0.78); m.sam = s.tile; m.samOwner = s.owner;
+        break;
+      }
     }
     this.units.push(m);
     const victim = this.owner[tile];
@@ -958,7 +964,7 @@ export class Game {
     for (const u of this.units) if (u.type === 'trade') tradeCount++;
     let allPorts = null;
     for (const s of this.structs.values()) {
-      if (s.cooldown > 0) s.cooldown--;
+      if (s.cooldown > 0 && --s.cooldown === 0 && s.type === 'sam') s.shots = 0; // window over: fully reloaded
       if (s.type === 'factory') {
         if (++s.timer < TRAIN_INTERVAL) continue;
         s.timer = 0;

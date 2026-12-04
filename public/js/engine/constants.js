@@ -21,7 +21,7 @@ export const BUILDINGS = {
   factory:  { name: 'Factory',       key: '2', base: 125000, max: 1000000, desc: '+2K gold/s · railway links nearby cities & ports' },
   port:     { name: 'Port',          key: '3', base: 125000, max: 1000000, desc: 'Trade ships & battleships. Coast only' },
   defense:  { name: 'Defense Tower', key: '4', base: 50000,  max: 250000,  desc: 'Triples defence nearby' },
-  sam:      { name: 'Air Defense',   key: '5', base: 1500000, max: 3000000, desc: 'Shoots down missiles' },
+  sam:      { name: 'Air Defense',   key: '5', base: 1500000, max: 3000000, desc: 'Shoots down missiles nearby · +1 per 15s and more range each level' },
   silo:     { name: 'Missile Launcher', key: '6', base: 1000000, max: 1000000, desc: 'Required to launch missiles' },
 };
 export const UNITS_BUY = {
@@ -40,8 +40,11 @@ export const FACTORY_GOLD = 200;       // per tick
 export const PORT_GOLD = 60;           // per tick
 export const DEFENSE_RADIUS = 14;
 export const DEFENSE_MULT = 3;
-export const SAM_RADIUS = 70;
-export const SAM_COOLDOWN = 70;
+// Air defense: level 1 covers about the UK or Madagascar; every level adds range.
+// A level-N site can shoot down N missiles in each 15-second window.
+export const SAM_RADIUS = 22;
+export const SAM_RADIUS_LEVEL = 5;
+export const SAM_RELOAD = 150;          // ticks (15 s)
 export const SILO_COOLDOWN = 90;
 export const STRUCT_SPACING = 4;       // min distance between structures
 

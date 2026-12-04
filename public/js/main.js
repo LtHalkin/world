@@ -421,7 +421,7 @@ const EFFECT = {
   factory: (lv) => `+${fmt(FACTORY_GOLD * 10)} gold/s per level and railways · trains pay ${fmt(TRAIN_GOLD)} +${fmt(TRAIN_GOLD_LEVEL)} per upgrade`,
   port: () => `+${fmt(PORT_GOLD * 10)} gold/s, trade ships, battleships · upgrades send ships faster`,
   defense: () => 'Triples defence in its radius · upgrades widen and strengthen it',
-  sam: () => 'Shoots down missiles · upgrades extend range and reload faster',
+  sam: () => `Shoots down missiles within its radius · level N stops N missiles every 15s · upgrades add range`,
   silo: () => 'Launches missiles · upgrades reload faster',
 };
 
@@ -849,8 +849,9 @@ function renderCtx() {
       stats = `+${fmt(FACTORY_GOLD * 10 * s.level)} gold/s · rail reach ${g.railReach(s)} · ${net} station${net === 1 ? '' : 's'} linked · trains pay ${fmt(TRAIN_GOLD + TRAIN_GOLD_LEVEL * (s.level - 1))}`;
     } else if (s.type === 'port') stats = `+${fmt(PORT_GOLD * 10 * s.level)} gold/s · trade ships ×${s.level}`;
     else if (s.type === 'defense') stats = `×${(3 + (s.level - 1) * 0.75).toFixed(2)} defence within ${g.defenseRadius(s)} tiles`;
-    else if (s.type === 'sam') stats = `Range ${g.samRadius(s)} · reload ${(g.samCooldown(s) / 10).toFixed(1)}s`;
+    else if (s.type === 'sam') stats = `Range ${g.samRadius(s)} · ${s.level} missile${s.level > 1 ? 's' : ''} per 15s · ${g.samShotsLeft(s)} ready${s.cooldown > 0 ? ` · reload in ${Math.ceil(s.cooldown / 10)}s` : ''}`;
     else if (s.type === 'silo') stats = `Reload ${(g.siloCooldown(s) / 10).toFixed(1)}s`;
+    if (s.type === 'sam' && !maxed) stats += `<br>Level ${s.level + 1}: range ${g.samRadius({ level: s.level + 1 })} · ${s.level + 1} missiles per 15s`;
     const pips = Array.from({ length: MAX_LEVEL }, (_, i) => `<i class="${i < s.level ? 'on' : ''}"></i>`).join('');
     html = `<div class="cm-head"><img src="${iconDataURL(s.type, 64)}" width="36" height="36" alt=""><div><div class="cm-title">${B.name} · Level ${s.level}</div><div class="cm-sub">${esc(B.desc)}</div></div></div>
       <div class="lvl-pips">${pips}</div>

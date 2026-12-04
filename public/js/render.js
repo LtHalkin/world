@@ -1,7 +1,7 @@
 // Canvas renderer: terrain, territories, buildings, units, labels, effects.
 import { drawBadge, drawGlyph } from './icons.js';
 import { buildMapArt, buildShimmer } from './mapart.js';
-import { TICK_MS, NUKES, SAM_RADIUS, DEFENSE_RADIUS, BOAT_SPEED, BATTLESHIP, TRAIN_SPEED } from './engine/constants.js';
+import { TICK_MS, NUKES, SAM_RELOAD, DEFENSE_RADIUS, BOAT_SPEED, BATTLESHIP, TRAIN_SPEED } from './engine/constants.js';
 
 function hsl(h, s, l) {
   s /= 100; l /= 100;
@@ -551,8 +551,10 @@ export class Renderer {
       const ally = this.allies && this.allies.has(s.owner);
       drawBadge(ctx, s.type, sx, sy, r, css(shade(col, 0.55)), s.owner === this.me ? 'rgba(255,236,200,0.95)' : ally ? 'rgba(143,208,255,0.95)' : undefined);
       if (s.cooldown > 0 && (s.type === 'silo' || s.type === 'sam')) {
-        ctx.beginPath(); ctx.strokeStyle = 'rgba(255,80,60,0.9)'; ctx.lineWidth = 2;
-        const full = s.type === 'sam' ? g.samCooldown(s) : g.siloCooldown(s);
+        // SAM: amber while it still has shots in this window, red once they are spent
+        const spent = s.type === 'silo' || !g.samShotsLeft(s);
+        ctx.beginPath(); ctx.strokeStyle = spent ? 'rgba(255,80,60,0.9)' : 'rgba(255,196,80,0.9)'; ctx.lineWidth = 2;
+        const full = s.type === 'sam' ? SAM_RELOAD : g.siloCooldown(s);
         ctx.arc(sx, sy, r + 2, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, s.cooldown / Math.max(1, full)));
         ctx.stroke();
       }
@@ -825,7 +827,7 @@ export class Renderer {
     const [sx, sy] = this.toScreen((t % w) + 0.5, Math.floor(t / w) + 0.5);
     let R = 0, col = 'rgba(255,255,255,0.8)';
     if (ui.mode === 'atom' || ui.mode === 'hydrogen') { R = NUKES[ui.mode].radius; col = 'rgba(255,60,40,0.95)'; }
-    else if (ui.mode === 'sam') R = SAM_RADIUS;
+    else if (ui.mode === 'sam') R = g.samRadius({ level: 1 });
     else if (ui.mode === 'defense') R = DEFENSE_RADIUS;
     if (ui.mode === 'atom' || ui.mode === 'hydrogen') {
       // show enemy air defence coverage

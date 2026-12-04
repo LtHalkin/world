@@ -21,6 +21,18 @@ function pickBuildTile(g, p, type) {
     } else if (type === 'defense') {
       t = p.border[g.rng.int(p.border.length)];
       if (g.coastal[t]) continue;
+    } else if (type === 'sam') {
+      // cover something worth protecting that no SAM of ours covers yet
+      const assets = [...p.s.silo, ...p.s.city, ...p.s.factory, ...p.s.port];
+      if (!assets.length) { t = randomOwnTile(g, p, 10); }
+      else {
+        const a = assets[g.rng.int(assets.length)], w = g.w, ax = a.tile % w, ay = (a.tile / w) | 0;
+        if (p.s.sam.some((s) => { const dx = (s.tile % w) - ax, dy = ((s.tile / w) | 0) - ay, r = g.samRadius(s) * 0.6; return dx * dx + dy * dy <= r * r; })) continue;
+        const x = ax + g.rng.int(9) - 4, y = ay + g.rng.int(9) - 4;
+        if (x < 0 || y < 0 || x >= w || y >= g.h) continue;
+        t = y * w + x;
+        if (g.owner[t] !== p.id) continue;
+      }
     } else t = randomOwnTile(g, p, 10);
     if (t >= 0 && !g.canBuild(p, type, t)) return t;
   }
@@ -36,7 +48,7 @@ function tryBuild(g, p, D, enemies) {
   if (has('port') && s.port.length < 1 + p.tiles / 3000 && p.border.some((t) => g.coastal[t])) wants.push('port');
   if (has('defense') && enemies && s.defense.length < 1 + p.tiles / 700) wants.push('defense');
   if (has('silo') && s.silo.length < 1 && p.tiles > 1500) wants.push('silo');
-  if (has('sam') && s.sam.length < p.tiles / 2500) wants.push('sam');
+  if (has('sam') && s.sam.length < p.tiles / 1500) wants.push('sam');
   if (!wants.length) return;
   const type = wants[g.rng.int(wants.length)];
   if (p.gold < g.costFor(p, type)) return;
