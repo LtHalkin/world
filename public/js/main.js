@@ -26,6 +26,7 @@ const state = {
   pending: [],           // local intents for next tick
   acc: 0,
   speed: 1,
+  paused: false,         // singleplayer only
   ratio: 0.25,
   build: null,           // selected build item
   hoverTile: -1,
@@ -92,6 +93,7 @@ function showScreen(name) {
   document.body.classList.toggle('home', name === 'menu');
   document.body.classList.toggle('in-lobby', name === 'lobby');
   $('chat').classList.toggle('hidden', !state.net || name === 'menu');
+  if (name !== 'game') setPaused(false);
   closeCtx();
   state.mode = name;
 }
@@ -290,6 +292,8 @@ function startGame(cfg, me) {
   state.reqCards.clear();
   $('feed').innerHTML = '';
   $('btnSpeed').classList.toggle('hidden', !state.local);
+  $('btnPause').classList.toggle('hidden', !state.local);
+  setPaused(false);
   $('btnSpeed').querySelector('span').textContent = '1x';
   renderer.setGame(state.game, me);
   renderer.allies = new Set();
@@ -317,7 +321,7 @@ function frame(now) {
   const g = state.game;
   if (g) {
     if (state.local) {
-      if (!g.over) {
+      if (!g.over && !state.paused) {
         state.acc += dt * state.speed;
         let steps = 0;
         while (state.acc >= TICK_MS && steps < 8) {
@@ -1065,6 +1069,12 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && state.net && state.mode !== 'menu') { e.preventDefault(); chatInput.focus(); return; }
   if (state.mode !== 'game') return;
   const k = e.key.toLowerCase();
+  if (state.paused) {
+    if (k === 'p' || (k === 'escape' && $('help').classList.contains('hidden'))) { e.preventDefault(); setPaused(false); }
+    else if (k === 'escape') $('help').classList.add('hidden');
+    return; // the game ignores other keys while paused
+  }
+  if (k === 'p' && canPause()) { e.preventDefault(); setPaused(true); return; }
   const item = ITEMS.find((i) => i.key === k);
   if (item) return selectBuild(item.id);
   if (k === 'escape') { cancelModes(); $('help').classList.add('hidden'); }
@@ -1107,6 +1117,36 @@ $('btnHelp').onclick = () => $('help').classList.toggle('hidden');
 $('closeHelp').onclick = () => $('help').classList.add('hidden');
 $('btnBoard').onclick = toggleBoard;
 $('btnHome').onclick = centerOnMe;
+// ------------------------------------------------------------------ pause (singleplayer)
+function canPause() {
+  const g = state.game;
+  return !!(g && state.local && state.mode === 'game' && !g.over && !state.ended);
+}
+function setPaused(on) {
+  on = !!on && canPause();
+  state.paused = on;
+  $('btnPause').classList.toggle('on', on);
+  $('pauseScreen').classList.toggle('hidden', !on);
+  if (!on) return;
+  cancelModes();
+  const g = state.game, p = myPlayer();
+  const inSpawn = g.tick < g.spawnTicks;
+  const secs = Math.max(0, Math.ceil(((inSpawn ? g.spawnTicks : g.maxTicks) - g.tick) / 10));
+  $('pauseTime').textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+  $('pauseTime').nextElementSibling.textContent = inSpawn ? 'To spawn' : 'Time left';
+  const share = p ? (Math.max(0, p.tiles) / g.landTotal) * 100 : 0;
+  $('pauseLand').textContent = share.toFixed(share < 10 ? 2 : 1) + '%';
+  $('pauseNations').textContent = g.players.filter((q) => q && q.alive && q.tiles > 0).length || g.players.filter((q) => q && q.alive).length;
+  $('pauseSub').textContent = inSpawn ? 'Take your time choosing where to start.' : 'The world is waiting for your orders, Commander.';
+  $('pauseResume').focus({ preventScroll: true });
+}
+$('btnPause').onclick = () => setPaused(!state.paused);
+$('pauseResume').onclick = () => setPaused(false);
+$('pauseHelp').onclick = () => $('help').classList.remove('hidden');
+$('pauseLeave').onclick = () => { if (confirm('Leave this game?')) leaveToMenu(); };
+// switching tabs or apps pauses a singleplayer game instead of letting it run on
+document.addEventListener('visibilitychange', () => { if (document.hidden && canPause()) setPaused(true); });
+
 $('btnSpeed').onclick = () => {
   state.speed = state.speed === 1 ? 2 : state.speed === 2 ? 4 : 1;
   $('btnSpeed').querySelector('span').textContent = state.speed + 'x';
