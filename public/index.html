@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>Terra Conquest — World War Strategy</title>
+  <meta name="description" content="Conquer the world. Expand your nation, build cities, ports and missile launchers, and outlast up to 140 nations — alone against bots or with friends.">
+  <meta name="theme-color" content="#0d1622">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='30' fill='%231c4a72'/><path d='M14 26c6-8 16-10 22-6s6 12 14 12' stroke='%2378b04f' stroke-width='9' fill='none' stroke-linecap='round'/><path d='M20 44c6 2 12-2 18 0' stroke='%23eb4034' stroke-width='8' fill='none' stroke-linecap='round'/></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Black+Ops+One&family=Rubik:wght@400;500;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <!-- ============ MAIN MENU ============ -->
+  <section id="menu" class="screen">
+    <div class="menu-card">
+      <h1 class="logo">TERRA<span>CONQUEST</span></h1>
+      <p class="tagline">Expand. Build. Outlast every nation on Earth.</p>
+      <label class="field">
+        <span>Commander name</span>
+        <input id="nameInput" maxlength="20" placeholder="Your name" autocomplete="off">
+      </label>
+
+      <div class="tabs">
+        <button class="tab active" data-tab="single">Singleplayer</button>
+        <button class="tab" data-tab="multi">Multiplayer</button>
+      </div>
+
+      <div class="tab-body" id="tab-single">
+        <div class="opt-group">
+          <span class="opt-label">Bot difficulty</span>
+          <div class="seg" id="spDifficulty">
+            <button data-v="easy">Easy</button><button data-v="medium" class="on">Medium</button><button data-v="hard">Hard</button><button data-v="insane">Insane</button>
+          </div>
+        </div>
+        <div class="opt-group">
+          <span class="opt-label">Nations</span>
+          <div class="seg" id="spNations">
+            <button data-v="20">20</button><button data-v="40">40</button><button data-v="60" class="on">60</button><button data-v="100">100</button><button data-v="140">All</button>
+          </div>
+        </div>
+        <div class="opt-group">
+          <span class="opt-label">Match length</span>
+          <div class="seg" id="spDuration">
+            <button data-v="10">10 min</button><button data-v="20">20 min</button><button data-v="30" class="on">30 min</button><button data-v="45">45 min</button>
+          </div>
+        </div>
+        <button class="big-btn" id="playSingle">Play</button>
+      </div>
+
+      <div class="tab-body hidden" id="tab-multi">
+        <button class="big-btn" id="quickPlay">Quick Match <small>public game, starts every 30s</small></button>
+        <div class="row">
+          <button class="mid-btn" id="createRoom">Create private room</button>
+        </div>
+        <div class="row join-row">
+          <input id="codeInput" maxlength="8" placeholder="ROOM CODE" autocomplete="off">
+          <button class="mid-btn" id="joinRoom">Join</button>
+        </div>
+      </div>
+      <p class="foot">Click land to attack · Build with the bottom bar · Drag to move · Scroll to zoom</p>
+    </div>
+  </section>
+
+  <!-- ============ LOBBY ============ -->
+  <section id="lobby" class="screen hidden">
+    <div class="menu-card">
+      <h2 class="lobby-title">Room <span id="lobbyCode">-----</span></h2>
+      <p class="tagline" id="lobbyInfo">Waiting for players…</p>
+      <button class="link-btn" id="copyLink">Copy invite link</button>
+      <ul id="lobbyPlayers"></ul>
+      <div id="lobbySettings">
+        <div class="opt-group">
+          <span class="opt-label">Bot difficulty</span>
+          <div class="seg" id="mpDifficulty"><button data-v="easy">Easy</button><button data-v="medium">Medium</button><button data-v="hard">Hard</button><button data-v="insane">Insane</button></div>
+        </div>
+        <div class="opt-group">
+          <span class="opt-label">Nations</span>
+          <div class="seg" id="mpNations"><button data-v="20">20</button><button data-v="40">40</button><button data-v="60">60</button><button data-v="100">100</button><button data-v="140">All</button></div>
+        </div>
+        <div class="opt-group">
+          <span class="opt-label">Match length</span>
+          <div class="seg" id="mpDuration"><button data-v="10">10 min</button><button data-v="20">20 min</button><button data-v="30">30 min</button><button data-v="45">45 min</button></div>
+        </div>
+      </div>
+      <button class="big-btn" id="startRoom">Start game</button>
+      <button class="link-btn" id="leaveLobby">Leave</button>
+    </div>
+  </section>
+
+  <!-- ============ HUD ============ -->
+  <section id="hud" class="hidden">
+    <div id="topLeft">
+      <div class="btn-row">
+        <button class="round-btn" id="btnExit" title="Leave game"><svg viewBox="0 0 24 24"><path d="M14 4h5v16h-5M10 8l-4 4 4 4M6 12h10"/></svg></button>
+        <button class="round-btn" id="btnHelp" title="How to play (H)"><svg viewBox="0 0 24 24"><path d="M9 9a3 3 0 1 1 4 2.8c-.7.3-1 .9-1 1.7V15M12 18.5v.5"/></svg></button>
+        <button class="round-btn" id="btnBoard" title="Leaderboard (L)"><svg viewBox="0 0 24 24"><path d="M4 20V13h5v7M10 20V8h5v12M16 20v-5h4v5"/></svg></button>
+        <button class="round-btn" id="btnHome" title="Center on my nation (Space)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
+        <button class="round-btn" id="btnSpeed" title="Game speed"><span>1x</span></button>
+      </div>
+      <div id="feed"></div>
+    </div>
+
+    <div id="topCenter">
+      <div class="ctrl-head"><span>WORLD CONTROL</span><span id="goalTxt">GOAL 80%</span></div>
+      <div class="ctrl-bar"><div id="ctrlMe"></div><div id="ctrlLeader"></div><div class="goal-mark"></div></div>
+      <div class="ctrl-sub" id="ctrlSub">—</div>
+    </div>
+
+    <div id="topRight">
+      <div class="pill timer"><svg viewBox="0 0 24 24"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg><span id="timer">0:00</span></div>
+      <div class="pill"><span id="rankTxt">#1 · 0%</span></div>
+    </div>
+
+    <div id="leaderboard" class="panel hidden">
+      <div class="panel-head">Leaderboard</div>
+      <table><thead><tr><th>#</th><th>Nation</th><th>Land</th><th>Troops</th><th>Gold</th></tr></thead><tbody id="lbBody"></tbody></table>
+    </div>
+
+    <div id="centerMsg"><div class="big"></div><div class="small"></div></div>
+    <div id="tooltip" class="hidden"></div>
+    <div id="nukeInfo" class="hidden"></div>
+    <div id="toast"></div>
+
+    <div id="dock">
+      <div id="attacks"></div>
+      <div id="buildBar"></div>
+      <div id="statBar">
+        <div class="stat"><svg viewBox="0 0 24 24" class="ic"><path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6z"/></svg>
+          <div class="stat-col"><div><b id="troopsTxt">0</b> <span class="rate" id="troopRate">+0/s</span></div><div class="meter"><div id="troopMeter"></div></div></div>
+        </div>
+        <div class="stat"><svg viewBox="0 0 24 24" class="ic gold"><circle cx="12" cy="12" r="8"/><path d="M12 8v8M9.5 10h4a1.5 1.5 0 0 1 0 3h-3a1.5 1.5 0 0 0 0 3h4"/></svg>
+          <div class="stat-col"><div><b id="goldTxt">0</b> <span class="rate" id="goldRate">+0/s</span></div></div>
+        </div>
+        <div class="ratios" id="ratios"></div>
+        <div class="sends"><span>Sends</span><b id="sendsTxt">0</b></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ MODAL / HELP ============ -->
+  <div id="modal" class="screen hidden"><div class="menu-card" id="modalCard"></div></div>
+
+  <div id="help" class="screen hidden">
+    <div class="menu-card help-card">
+      <h2>How to play</h2>
+      <ul>
+        <li><b>Spawn:</b> at the start, click anywhere on land to choose where your nation begins.</li>
+        <li><b>Attack:</b> click unclaimed land or a neighbouring nation to send troops. The percentage buttons set how many of your troops you send.</li>
+        <li><b>Invade by sea:</b> click land across the water and a transport boat sails there automatically (max 3 at a time).</li>
+        <li><b>Troops</b> regrow over time — faster when you're below your maximum. Bigger territory and <b>Cities</b> raise the maximum.</li>
+        <li><b>Gold</b> comes from land, <b>Factories</b> and <b>Ports</b>. Ports also send trade ships to other nations.</li>
+        <li><b>Defense Towers</b> triple the cost of attacking land nearby. <b>Air Defense</b> shoots down incoming missiles.</li>
+        <li><b>Missile Launchers</b> fire Atom and Hydrogen bombs that wipe out territory, troops and buildings.</li>
+        <li><b>Battleships</b> are built near your ports and sink enemy boats. Click one, then click water to move it.</li>
+        <li><b>Win</b> by controlling 80% of the world's land, or by holding the most when time runs out.</li>
+      </ul>
+      <p class="keys">Keys: <kbd>1</kbd>–<kbd>9</kbd> build · <kbd>Q</kbd>/<kbd>E</kbd> attack % · <kbd>Space</kbd> center · <kbd>L</kbd> leaderboard · <kbd>Esc</kbd> cancel</p>
+      <button class="big-btn" id="closeHelp">Got it</button>
+    </div>
+  </div>
+
+  <div id="loading" class="screen"><div class="spinner"></div><p id="loadingTxt">Loading world…</p></div>
+
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>

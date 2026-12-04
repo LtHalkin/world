@@ -1,0 +1,27 @@
+{
+  "name": "terra-conquest",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "build:map": "node scripts/build-map.mjs",
+    "dev": "node scripts/gen-assets.mjs && wrangler dev",
+    "deploy": "node scripts/gen-assets.mjs && wrangler deploy",
+    "test": "node scripts/sim-test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LtHalkin/world.git"
+  },
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/LtHalkin/world/issues"
+  },
+  "homepage": "https://github.com/LtHalkin/world#readme",
+  "devDependencies": {
+    "topojson-client": "^3.1.0",
+    "world-atlas": "^2.0.2",
+    "wrangler": "^4.171.0"
+  },
+  "type": "module",
+  "private": true
+}

@@ -1,0 +1,61 @@
+// Shared game constants. The simulation is deterministic (lockstep multiplayer):
+// only + - * / Math.sqrt Math.floor and the seeded RNG may be used inside the engine.
+
+export const TICK_MS = 100;            // one simulation tick
+export const TICKS_PER_SEC = 1000 / TICK_MS;
+export const WIN_SHARE = 0.8;          // share of land needed to win outright
+
+export const T_WATER = 0, T_PLAINS = 1, T_HIGHLAND = 2, T_MOUNTAIN = 3;
+export const TERRAIN_COST = [0, 1, 1.45, 2.1];
+
+export const DIFFICULTY = {
+  easy:   { name: 'Easy',   growth: 0.8,  think: 22, ratio: 0.2,  ready: 0.65, advantage: 2.2, builds: ['city', 'factory', 'defense'], boats: false, nukes: [], warships: false, buildChance: 0.25 },
+  medium: { name: 'Medium', growth: 1.0,  think: 12, ratio: 0.3,  ready: 0.5,  advantage: 1.5, builds: ['city', 'factory', 'port', 'defense'], boats: true, nukes: [], warships: false, buildChance: 0.5 },
+  hard:   { name: 'Hard',   growth: 1.15, think: 7,  ratio: 0.4,  ready: 0.42, advantage: 1.15, builds: ['city', 'factory', 'port', 'defense', 'sam', 'silo'], boats: true, nukes: ['atom'], warships: true, buildChance: 0.75 },
+  insane: { name: 'Insane', growth: 1.4,  think: 4,  ratio: 0.5,  ready: 0.35, advantage: 0.95, builds: ['city', 'factory', 'port', 'defense', 'sam', 'silo'], boats: true, nukes: ['atom', 'hydrogen'], warships: true, buildChance: 1 },
+};
+
+// Buildings. cost(n) where n = how many of that type the player already owns.
+export const BUILDINGS = {
+  city:     { name: 'City',          key: '1', base: 125000, max: 1000000, desc: '+250K max troops' },
+  factory:  { name: 'Factory',       key: '2', base: 125000, max: 1000000, desc: '+2K gold/s' },
+  port:     { name: 'Port',          key: '3', base: 125000, max: 1000000, desc: 'Trade ships & battleships. Coast only' },
+  defense:  { name: 'Defense Tower', key: '4', base: 50000,  max: 250000,  desc: 'Triples defence nearby' },
+  sam:      { name: 'Air Defense',   key: '5', base: 1500000, max: 3000000, desc: 'Shoots down missiles' },
+  silo:     { name: 'Missile Launcher', key: '6', base: 1000000, max: 1000000, desc: 'Required to launch missiles' },
+};
+export const UNITS_BUY = {
+  battleship: { name: 'Battleship', key: '7', base: 250000, max: 1000000, desc: 'Click water near your port' },
+  atom:       { name: 'Atom Bomb',  key: '8', base: 750000, max: 750000,  desc: 'Blast radius 12' },
+  hydrogen:   { name: 'Hydrogen Bomb', key: '9', base: 5000000, max: 5000000, desc: 'Blast radius 28' },
+};
+export function buildCost(type, n) {
+  const d = BUILDINGS[type] || UNITS_BUY[type];
+  if (!d) return Infinity;
+  return Math.min(d.max, d.base * (n + 1));
+}
+
+export const CITY_TROOPS = 250000;
+export const FACTORY_GOLD = 200;       // per tick
+export const PORT_GOLD = 60;           // per tick
+export const DEFENSE_RADIUS = 14;
+export const DEFENSE_MULT = 3;
+export const SAM_RADIUS = 70;
+export const SAM_COOLDOWN = 70;
+export const SILO_COOLDOWN = 90;
+export const STRUCT_SPACING = 4;       // min distance between structures
+
+export const NUKES = {
+  atom: { radius: 12, inner: 8, troopKill: 0.35 },
+  hydrogen: { radius: 28, inner: 20, troopKill: 0.6 },
+};
+
+export const BOAT_SPEED = 2;           // tiles per tick
+export const MAX_BOATS = 3;
+export const SHIP_SPEED = 1;
+export const TRADE_INTERVAL = 260;
+export const BATTLESHIP = { hp: 1000, range: 22, damage: 250, cooldown: 14, patrol: 35 };
+
+export const SPAWN_RADIUS = 4;
+export const START_TROOPS = 15000;
+export const START_GOLD = 0;

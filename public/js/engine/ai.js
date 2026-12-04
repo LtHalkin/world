@@ -1,0 +1,136 @@
+// Bot (nation) AI. Deterministic: uses only the game RNG.
+import { DIFFICULTY, NUKES } from './constants.js';
+
+function randomOwnTile(g, p, tries = 40) {
+  const w = g.w, cx = p.sumX / p.tiles, cy = p.sumY / p.tiles, spread = Math.sqrt(p.tiles) * 0.9 + 2;
+  for (let k = 0; k < tries; k++) {
+    const x = Math.floor(cx + (g.rng.next() * 2 - 1) * spread), y = Math.floor(cy + (g.rng.next() * 2 - 1) * spread);
+    if (x < 0 || y < 0 || x >= w || y >= g.h) continue;
+    const t = y * w + x;
+    if (g.owner[t] === p.id) return t;
+  }
+  return p.border.length ? p.border[g.rng.int(p.border.length)] : -1;
+}
+
+function pickBuildTile(g, p, type) {
+  for (let k = 0; k < 12; k++) {
+    let t;
+    if (type === 'port') {
+      t = p.border[g.rng.int(p.border.length)];
+      if (!g.coastal[t]) continue;
+    } else if (type === 'defense') {
+      t = p.border[g.rng.int(p.border.length)];
+      if (g.coastal[t]) continue;
+    } else t = randomOwnTile(g, p, 10);
+    if (t >= 0 && !g.canBuild(p, type, t)) return t;
+  }
+  return -1;
+}
+
+function tryBuild(g, p, D, enemies) {
+  const s = p.s;
+  const wants = [];
+  const has = (t) => D.builds.includes(t);
+  if (has('city') && s.city.length < 1 + p.tiles / 900) wants.push('city', 'city');
+  if (has('factory') && s.factory.length < 1 + p.tiles / 1400) wants.push('factory');
+  if (has('port') && s.port.length < 1 + p.tiles / 3000 && p.border.some((t) => g.coastal[t])) wants.push('port');
+  if (has('defense') && enemies && s.defense.length < 1 + p.tiles / 700) wants.push('defense');
+  if (has('silo') && s.silo.length < 1 && p.tiles > 1500) wants.push('silo');
+  if (has('sam') && s.sam.length < p.tiles / 2500) wants.push('sam');
+  if (!wants.length) return;
+  const type = wants[g.rng.int(wants.length)];
+  if (p.gold < g.costFor(p, type)) return;
+  const t = pickBuildTile(g, p, type);
+  if (t >= 0) g.build(p, type, t);
+}
+
+function tryNuke(g, p, D, enemyIds) {
+  if (!D.nukes.length || !p.s.silo.length) return;
+  const kind = D.nukes.includes('hydrogen') && p.gold >= g.costFor(p, 'hydrogen') && g.rng.next() < 0.5 ? 'hydrogen' : 'atom';
+  if (p.gold < g.costFor(p, kind) * 1.3) return;
+  // target: the biggest threat — strongest neighbour or the leader
+  let target = null;
+  for (const id of enemyIds) { const q = g.players[id]; if (q.alive && (!target || q.tiles > target.tiles)) target = q; }
+  const leader = g.ranking()[0];
+  if (leader && leader.id !== p.id && leader.tiles > g.landTotal * 0.12 && (!target || leader.tiles > target.tiles * 2)) target = leader;
+  if (!target || target.tiles < 400) return;
+  // aim at a structure if possible, otherwise at the heartland
+  const all = [...target.s.city, ...target.s.factory, ...target.s.silo];
+  const tile = all.length ? all[g.rng.int(all.length)].tile : randomOwnTile(g, target, 20);
+  if (tile >= 0) g.launchNuke(p, kind, tile);
+}
+
+export function botThink(g, p) {
+  const D = DIFFICULTY[p.diff] || DIFFICULTY.medium;
+  const rng = g.rng;
+  if (!p.border.length) return;
+
+  // look around our border
+  const B = p.border, w = g.w, h = g.h, O = g.owner, T = g.type;
+  const samples = Math.min(B.length, 70);
+  let freeTile = -1, coast = false;
+  const enemies = new Map();
+  for (let k = 0; k < samples; k++) {
+    const t = B[rng.int(B.length)];
+    const x = t % w, y = (t / w) | 0;
+    const nb = [x > 0 ? t - 1 : -1, x < w - 1 ? t + 1 : -1, y > 0 ? t - w : -1, y < h - 1 ? t + w : -1];
+    for (const j of nb) {
+      if (j < 0) continue;
+      if (!T[j]) { coast = true; continue; }
+      const o = O[j];
+      if (o === p.id) continue;
+      if (o === 0) freeTile = j;
+      else enemies.set(o, j);
+    }
+  }
+
+  if (rng.next() < D.buildChance * 0.6) tryBuild(g, p, D, enemies.size > 0);
+  if (rng.next() < 0.25) tryNuke(g, p, D, [...enemies.keys()]);
+  if (D.warships && p.s.port.length && p.battleships < 1 + p.tiles / 6000 && p.gold > g.costFor(p, 'battleship') * 2 && rng.next() < 0.1) {
+    const port = p.s.port[rng.int(p.s.port.length)];
+    g.build(p, 'battleship', port.tile);
+  }
+
+  const max = g.maxTroops(p);
+  if (p.troops < max * D.ready) return;
+
+  // expand into free land first
+  if (freeTile >= 0 && (rng.next() < 0.85 || !enemies.size)) {
+    g.launchAttack(p, freeTile, D.ratio);
+    return;
+  }
+  if (enemies.size) {
+    // retaliate first, otherwise the weakest neighbour
+    let target = 0;
+    if (p.lastAttacker && enemies.has(p.lastAttacker) && g.players[p.lastAttacker].alive) target = p.lastAttacker;
+    else {
+      let bestScore = Infinity;
+      for (const id of enemies.keys()) {
+        const q = g.players[id];
+        const score = q.troops / Math.max(1, q.tiles) + q.troops * 0.0002;
+        if (score < bestScore) { bestScore = score; target = id; }
+      }
+    }
+    const q = g.players[target];
+    const restless = p.troops >= max * 0.93 && rng.next() < 0.5; // use it or lose it
+    if (q && (p.troops > q.troops * D.advantage || restless)) {
+      g.launchAttack(p, enemies.get(target), D.ratio);
+      return;
+    }
+  }
+  // nothing to do on land: try a naval invasion
+  if (D.boats && coast && p.boats < 2 && rng.next() < 0.25) {
+    for (let k = 0; k < 15; k++) {
+      const t = rng.int(g.n);
+      if (!T[t] || O[t] === p.id) continue;
+      const o = O[t];
+      if (o && g.players[o].troops > p.troops * D.ratio * 0.8) continue;
+      const dx = (t % w) - p.sumX / p.tiles, dy = ((t / w) | 0) - p.sumY / p.tiles;
+      if (dx * dx + dy * dy > 220 * 220) continue;
+      if (g.launchBoat(p, t, Math.floor(p.troops * D.ratio))) return;
+      break;
+    }
+  }
+}
+
+export { NUKES };
