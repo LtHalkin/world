@@ -22,7 +22,7 @@ export const BUILDINGS = {
   port:     { name: 'Port',          key: '3', base: 125000, max: 1000000, desc: 'Trade ships & battleships. Coast only' },
   defense:  { name: 'Defense Tower', key: '4', base: 50000,  max: 250000,  desc: 'Triples defence nearby' },
   sam:      { name: 'Air Defense',   key: '5', base: 1500000, max: 3000000, desc: 'Shoots down missiles nearby · +1 per 15s and more range each level' },
-  silo:     { name: 'Missile Launcher', key: '6', base: 1000000, max: 1000000, desc: 'Required to launch missiles' },
+  silo:     { name: 'Missile Launcher', key: '6', base: 1000000, max: 1000000, desc: 'Launches missiles in range · +1 per 15s and more range each level' },
 };
 export const UNITS_BUY = {
   battleship: { name: 'Battleship', key: '7', base: 250000, max: 1000000, desc: 'Click water near your port' },
@@ -45,7 +45,11 @@ export const DEFENSE_MULT = 3;
 export const SAM_RADIUS = 22;
 export const SAM_RADIUS_LEVEL = 5;
 export const SAM_RELOAD = 150;          // ticks (15 s)
-export const SILO_COOLDOWN = 90;
+// Missile launchers upgrade like air defense: a level-N launcher fires N missiles in
+// each 15-second window, and every level extends how far its missiles reach.
+export const SILO_RANGE = 180;          // tiles at level 1 (about the width of Europe)
+export const SILO_RANGE_LEVEL = 30;
+export const SILO_RELOAD = 150;         // ticks (15 s)
 export const STRUCT_SPACING = 4;       // min distance between structures
 
 export const NUKES = {

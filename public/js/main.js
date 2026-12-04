@@ -422,7 +422,7 @@ const EFFECT = {
   port: () => `+${fmt(PORT_GOLD * 10)} gold/s, trade ships, battleships · upgrades send ships faster`,
   defense: () => 'Triples defence in its radius · upgrades widen and strengthen it',
   sam: () => `Shoots down missiles within its radius · level N stops N missiles every 15s · upgrades add range`,
-  silo: () => 'Launches missiles · upgrades reload faster',
+  silo: () => `Launches missiles within its range · level N fires N missiles every 15s · upgrades add range`,
 };
 
 function buildDock() {
@@ -743,7 +743,9 @@ function updateTooltip() {
     }
     const tgt = g.owner[t] ? g.players[g.owner[t]] : null;
     const cost = g.costFor(me, kind);
-    const ready = me.s.silo.some((s) => s.cooldown <= 0);
+    const lf = g.launcherFor(me, t);
+    let reach = 0;
+    for (const s of me.s.silo) reach = Math.max(reach, g.siloRange(s));
     const allyTgt = tgt && g.allied(tgt.id, state.me);
     const betray = tgt && me.betray && me.betray.target === tgt.id && g.tick <= me.betray.until;
     ni.innerHTML = `<div class="title">☢ Launch ${UNITS_BUY[kind].name}</div>
@@ -751,7 +753,7 @@ function updateTooltip() {
       <div class="row2"><span>Blast radius</span><span>${R} tiles (${tiles} enemy land)</span></div>
       <div class="row2"><span>Target</span><span>${tgt ? esc(tgt.name) : 'Unclaimed'}</span></div>
       <div class="row2"><span>Air defense</span><span class="${sams ? 'warn' : ''}">${sams ? sams + ' SAM' + (sams > 1 ? 's cover' : ' covers') + ' this target' : 'None'}</span></div>
-      <div class="hint">${allyTgt ? '<span class="warn">This is your ally — break the alliance first</span>' : betray ? `<span class="warn">Betrayal! ${Math.round(BETRAYAL_LOSS * 100)}% of your troops will desert</span>` : !me.s.silo.length ? '<span class="warn">Build a Missile Launcher first</span>' : !ready ? 'Launchers reloading…' : 'Click to launch · Right-click or Esc to cancel'}</div>`;
+      <div class="hint">${allyTgt ? '<span class="warn">This is your ally — break the alliance first</span>' : betray ? `<span class="warn">Betrayal! ${Math.round(BETRAYAL_LOSS * 100)}% of your troops will desert</span>` : lf.why === 'none' ? '<span class="warn">Build a Missile Launcher first</span>' : lf.why === 'range' ? '<span class="warn">Out of range — your launchers reach ' + reach + ' tiles</span>' : lf.why === 'reload' ? 'Launchers in range are reloading…' : `Click to launch · ${g.siloShotsLeft(lf.silo)} ready at the nearest launcher`}</div>`;
     ni.classList.remove('hidden');
     tip.classList.add('hidden');
     placeAt(ni, x, y);
@@ -850,7 +852,8 @@ function renderCtx() {
     } else if (s.type === 'port') stats = `+${fmt(PORT_GOLD * 10 * s.level)} gold/s · trade ships ×${s.level}`;
     else if (s.type === 'defense') stats = `×${(3 + (s.level - 1) * 0.75).toFixed(2)} defence within ${g.defenseRadius(s)} tiles`;
     else if (s.type === 'sam') stats = `Range ${g.samRadius(s)} · ${s.level} missile${s.level > 1 ? 's' : ''} per 15s · ${g.samShotsLeft(s)} ready${s.cooldown > 0 ? ` · reload in ${Math.ceil(s.cooldown / 10)}s` : ''}`;
-    else if (s.type === 'silo') stats = `Reload ${(g.siloCooldown(s) / 10).toFixed(1)}s`;
+    else if (s.type === 'silo') stats = `Range ${g.siloRange(s)} · ${s.level} missile${s.level > 1 ? 's' : ''} per 15s · ${g.siloShotsLeft(s)} ready${s.cooldown > 0 ? ` · reload in ${Math.ceil(s.cooldown / 10)}s` : ''}`;
+    if (s.type === 'silo' && !maxed) stats += `<br>Level ${s.level + 1}: range ${g.siloRange({ level: s.level + 1 })} · ${s.level + 1} missiles per 15s`;
     if (s.type === 'sam' && !maxed) stats += `<br>Level ${s.level + 1}: range ${g.samRadius({ level: s.level + 1 })} · ${s.level + 1} missiles per 15s`;
     const pips = Array.from({ length: MAX_LEVEL }, (_, i) => `<i class="${i < s.level ? 'on' : ''}"></i>`).join('');
     html = `<div class="cm-head"><img src="${iconDataURL(s.type, 64)}" width="36" height="36" alt=""><div><div class="cm-title">${B.name} · Level ${s.level}</div><div class="cm-sub">${esc(B.desc)}</div></div></div>
@@ -927,7 +930,9 @@ function clickTile(t, shift, sx, sy) {
     if (NUKES[kind]) {
       if (!p.s.silo.length) return toast('You need a Missile Launcher');
       if (p.gold < g.costFor(p, kind)) return toast('Not enough gold');
-      if (!p.s.silo.some((s) => s.cooldown <= 0)) return toast('Missile launchers are reloading');
+      const why = g.launcherFor(p, t).why;
+      if (why === 'range') return toast('Out of range — build or upgrade a launcher closer to the target');
+      if (why === 'reload') return toast('Missile launchers in range are reloading');
       if (g.owner[t] && g.allied(state.me, g.owner[t])) return toast("You can't nuke an ally");
       sendIntent({ t: 'nuke', kind, tile: t });
     } else if (kind === 'battleship') {

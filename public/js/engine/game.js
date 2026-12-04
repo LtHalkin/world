@@ -1,7 +1,7 @@
 // Deterministic game simulation. Runs identically on every client (lockstep).
 import {
   TERRAIN_COST, DIFFICULTY, BUILDINGS, UNITS_BUY, buildCost, CITY_TROOPS, FACTORY_GOLD, PORT_GOLD,
-  DEFENSE_RADIUS, DEFENSE_MULT, SAM_RADIUS, SAM_RADIUS_LEVEL, SAM_RELOAD, SILO_COOLDOWN, STRUCT_SPACING, NUKES,
+  DEFENSE_RADIUS, DEFENSE_MULT, SAM_RADIUS, SAM_RADIUS_LEVEL, SAM_RELOAD, SILO_RANGE, SILO_RANGE_LEVEL, SILO_RELOAD, STRUCT_SPACING, NUKES,
   BOAT_SPEED, MAX_BOATS, TRADE_INTERVAL, BATTLESHIP, SPAWN_RADIUS, MAX_LEVEL, ALLY_REQUEST_TICKS, GOLD_REQUEST_SHARE, GOLD_REQUEST_COOLDOWN, BETRAYAL_TICKS, BETRAYAL_LOSS, REINFORCE_COST, REINFORCE_SHARE, REINFORCE_COOLDOWN, REINFORCE_CAP, RAIL_RADIUS, RAIL_RADIUS_LEVEL, TRAIN_INTERVAL, TRAIN_SPEED, TRAIN_GOLD, TRAIN_GOLD_LEVEL, MAX_TRAINS, START_TROOPS, START_GOLD, WIN_SHARE, TICKS_PER_SEC,
 } from './constants.js';
 import { RNG, Heap } from './util.js';
@@ -229,7 +229,22 @@ export class Game {
   samRadius(s) { return SAM_RADIUS + (s.level - 1) * SAM_RADIUS_LEVEL; }
   // a level-N site stops N missiles per window; the window starts at its first shot
   samShotsLeft(s) { return Math.max(0, s.level - (s.shots || 0)); }
-  siloCooldown(s) { return Math.floor(SILO_COOLDOWN / s.level); }
+  // launchers: a level-N site fires N missiles per window and reaches further each level
+  siloRange(s) { return SILO_RANGE + (s.level - 1) * SILO_RANGE_LEVEL; }
+  siloShotsLeft(s) { return Math.max(0, s.level - (s.shots || 0)); }
+  siloInRange(s, tile) {
+    const w = this.w, dx = (s.tile % w) - (tile % w), dy = ((s.tile / w) | 0) - ((tile / w) | 0), r = this.siloRange(s);
+    return dx * dx + dy * dy <= r * r;
+  }
+  // the launcher that would fire at a tile: nearest one in range with a shot left.
+  // Returns { silo } or { why: 'none' | 'range' | 'reload' }
+  launcherFor(p, tile) {
+    if (!p.s.silo.length) return { why: 'none' };
+    const inRange = p.s.silo.filter((s) => this.siloInRange(s, tile));
+    if (!inRange.length) return { why: 'range' };
+    const silo = this.nearestOf(inRange, tile, (s) => this.siloShotsLeft(s) > 0);
+    return silo ? { silo } : { why: 'reload' };
+  }
 
   // ------------------------------------------------------------------ alliances
   pairKey(a, b) { return a < b ? a * 65536 + b : b * 65536 + a; }
@@ -787,11 +802,12 @@ export class Game {
     if (!(tile >= 0 && tile < this.n)) return false;
     const cost = this.costFor(p, kind);
     if (p.gold < cost) return false;
-    const silo = this.nearestOf(p.s.silo, tile, (s) => s.cooldown <= 0);
+    const silo = this.launcherFor(p, tile).silo;
     if (!silo) return false;
     if (!this.checkHostility(p, this.owner[tile])) return false;
     p.gold -= cost;
-    silo.cooldown = this.siloCooldown(silo);
+    if (!silo.shots) silo.cooldown = SILO_RELOAD;
+    silo.shots = (silo.shots || 0) + 1;
     const w = this.w;
     const dx = (tile % w) - (silo.tile % w), dy = ((tile / w) | 0) - ((silo.tile / w) | 0);
     const dist = Math.sqrt(dx * dx + dy * dy);
@@ -964,7 +980,7 @@ export class Game {
     for (const u of this.units) if (u.type === 'trade') tradeCount++;
     let allPorts = null;
     for (const s of this.structs.values()) {
-      if (s.cooldown > 0 && --s.cooldown === 0 && s.type === 'sam') s.shots = 0; // window over: fully reloaded
+      if (s.cooldown > 0 && --s.cooldown === 0 && (s.type === 'sam' || s.type === 'silo')) s.shots = 0; // window over: fully reloaded
       if (s.type === 'factory') {
         if (++s.timer < TRAIN_INTERVAL) continue;
         s.timer = 0;

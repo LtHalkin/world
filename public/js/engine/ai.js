@@ -28,7 +28,10 @@ function pickBuildTile(g, p, type) {
       else {
         const a = assets[g.rng.int(assets.length)], w = g.w, ax = a.tile % w, ay = (a.tile / w) | 0;
         if (p.s.sam.some((s) => { const dx = (s.tile % w) - ax, dy = ((s.tile / w) | 0) - ay, r = g.samRadius(s) * 0.6; return dx * dx + dy * dy <= r * r; })) continue;
-        const x = ax + g.rng.int(9) - 4, y = ay + g.rng.int(9) - 4;
+        // buildings need more than STRUCT_SPACING (4) tiles between them, so aim 5-9 away
+        const dx = g.rng.int(19) - 9, dy = g.rng.int(19) - 9;
+        if (Math.abs(dx) < 5 && Math.abs(dy) < 5) continue;
+        const x = ax + dx, y = ay + dy;
         if (x < 0 || y < 0 || x >= w || y >= g.h) continue;
         t = y * w + x;
         if (g.owner[t] !== p.id) continue;
@@ -110,8 +113,12 @@ function tryNuke(g, p, D, enemyIds) {
   if (leader && leader.id !== p.id && !g.allied(p.id, leader.id) && leader.tiles > g.landTotal * 0.12 && (!target || leader.tiles > target.tiles * 2)) target = leader;
   if (!target || target.tiles < 400) return;
   // aim at a structure if possible, otherwise at the heartland
-  const all = [...target.s.city, ...target.s.factory, ...target.s.silo];
-  const tile = all.length ? all[g.rng.int(all.length)].tile : randomOwnTile(g, target, 20);
+  const all = [...target.s.city, ...target.s.factory, ...target.s.silo].filter((s) => g.launcherFor(p, s.tile).silo);
+  let tile = all.length ? all[g.rng.int(all.length)].tile : -1;
+  for (let k = 0; tile < 0 && k < 6; k++) {
+    const t = randomOwnTile(g, target, 20);
+    if (t >= 0 && g.launcherFor(p, t).silo) tile = t;
+  }
   if (tile >= 0) g.launchNuke(p, kind, tile);
 }
 

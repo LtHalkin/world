@@ -1,7 +1,7 @@
 // Canvas renderer: terrain, territories, buildings, units, labels, effects.
 import { drawBadge, drawGlyph } from './icons.js';
 import { buildMapArt, buildShimmer } from './mapart.js';
-import { TICK_MS, NUKES, SAM_RELOAD, DEFENSE_RADIUS, BOAT_SPEED, BATTLESHIP, TRAIN_SPEED } from './engine/constants.js';
+import { TICK_MS, NUKES, SAM_RELOAD, SILO_RELOAD, DEFENSE_RADIUS, BOAT_SPEED, BATTLESHIP, TRAIN_SPEED } from './engine/constants.js';
 
 function hsl(h, s, l) {
   s /= 100; l /= 100;
@@ -551,10 +551,10 @@ export class Renderer {
       const ally = this.allies && this.allies.has(s.owner);
       drawBadge(ctx, s.type, sx, sy, r, css(shade(col, 0.55)), s.owner === this.me ? 'rgba(255,236,200,0.95)' : ally ? 'rgba(143,208,255,0.95)' : undefined);
       if (s.cooldown > 0 && (s.type === 'silo' || s.type === 'sam')) {
-        // SAM: amber while it still has shots in this window, red once they are spent
-        const spent = s.type === 'silo' || !g.samShotsLeft(s);
+        // amber while it still has shots in this window, red once they are spent
+        const spent = !(s.type === 'sam' ? g.samShotsLeft(s) : g.siloShotsLeft(s));
         ctx.beginPath(); ctx.strokeStyle = spent ? 'rgba(255,80,60,0.9)' : 'rgba(255,196,80,0.9)'; ctx.lineWidth = 2;
-        const full = s.type === 'sam' ? SAM_RELOAD : g.siloCooldown(s);
+        const full = s.type === 'sam' ? SAM_RELOAD : SILO_RELOAD;
         ctx.arc(sx, sy, r + 2, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, s.cooldown / Math.max(1, full)));
         ctx.stroke();
       }
@@ -828,6 +828,7 @@ export class Renderer {
     let R = 0, col = 'rgba(255,255,255,0.8)';
     if (ui.mode === 'atom' || ui.mode === 'hydrogen') { R = NUKES[ui.mode].radius; col = 'rgba(255,60,40,0.95)'; }
     else if (ui.mode === 'sam') R = g.samRadius({ level: 1 });
+    else if (ui.mode === 'silo') { R = g.siloRange({ level: 1 }); col = 'rgba(255,140,110,0.85)'; }
     else if (ui.mode === 'defense') R = DEFENSE_RADIUS;
     if (ui.mode === 'atom' || ui.mode === 'hydrogen') {
       // show enemy air defence coverage
@@ -838,6 +839,14 @@ export class Renderer {
         ctx.fillStyle = 'rgba(80,170,255,0.08)'; ctx.fill();
         ctx.strokeStyle = 'rgba(80,170,255,0.5)'; ctx.lineWidth = 1.5; ctx.stroke();
       }
+      // our launchers' reach
+      ctx.setLineDash([6, 6]); ctx.lineWidth = 1.5;
+      for (const s of g.players[this.me].s.silo) {
+        const [ax, ay] = this.toScreen((s.tile % w) + 0.5, Math.floor(s.tile / w) + 0.5);
+        ctx.beginPath(); ctx.arc(ax, ay, g.siloRange(s) * z, 0, Math.PI * 2);
+        ctx.strokeStyle = g.siloInRange(s, t) ? 'rgba(255,150,110,0.7)' : 'rgba(255,150,110,0.3)'; ctx.stroke();
+      }
+      ctx.setLineDash([]);
       ctx.beginPath(); ctx.arc(sx, sy, NUKES[ui.mode].inner * z, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(255,60,40,0.18)'; ctx.fill();
     }
@@ -867,6 +876,7 @@ export class Renderer {
       ctx.stroke(); ctx.setLineDash([]);
     }
     if (ui.upgrade && ui.mode === 'sam') R = g.samRadius({ level: ui.upgrade.level + 1 });
+    if (ui.upgrade && ui.mode === 'silo') R = g.siloRange({ level: ui.upgrade.level + 1 });
     if (ui.upgrade && ui.mode === 'defense') R = g.defenseRadius({ level: ui.upgrade.level + 1 });
     if (R) {
       ctx.beginPath(); ctx.arc(sx, sy, R * z, 0, Math.PI * 2);

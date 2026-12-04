@@ -100,7 +100,7 @@ ok(g.costFor(A, 'city') > c1, 'next cost scales with levels');
   ok(g3.build(A3, 'silo', siloT) && g3.build(B3, 'sam', samT), 'silo and SAM built');
   const sam = g3.structs.get(samT), sx = samT % w, sy = (samT / w) | 0;
   const fire = (dist) => {
-    for (const s of A3.s.silo) s.cooldown = 0;
+    for (const s of A3.s.silo) { s.cooldown = 0; s.shots = 0; }
     A3.gold = 1e9;
     ok(g3.launchNuke(A3, 'atom', sy * w + sx + dist) || g3.launchNuke(A3, 'atom', (sy + dist) * w + sx), 'missile launched at distance ' + dist);
     const m = g3.units[g3.units.length - 1];
@@ -124,6 +124,39 @@ ok(g.costFor(A, 'city') > c1, 'next cost scales with levels');
   ok(fire(10), 'upgrade to L3 adds a shot in the same window');
   for (let i = 0; i < 150; i++) g3.step();
   ok(g3.samRadius(sam) === 32 && fire(30), 'L3 reaches 30');
+}
+// ---- missile launchers: range grows per level; level N fires N missiles per 15 s window
+{
+  const g4 = new Game(map, { seed: 9, humans: [{ name: 'A' }, { name: 'B' }], nations: 3, difficulty: 'easy', duration: 20, spawnSeconds: 1 });
+  g4.applyIntent(1, { t: 'spawn', tile: 150 * g4.w + 520 }); g4.applyIntent(2, { t: 'spawn', tile: 150 * g4.w + 532 });
+  for (let i = 0; i < 20; i++) g4.step();
+  const A4 = g4.players[1], w = g4.w;
+  A4.gold = 1e10;
+  const siloT = [...Array(g4.n).keys()].find((t) => g4.owner[t] === 1 && !g4.canBuild(A4, 'silo', t));
+  ok(g4.build(A4, 'silo', siloT), 'launcher built');
+  const silo = g4.structs.get(siloT), sx = siloT % w, sy = (siloT / w) | 0;
+  const at = (dist) => (dist <= sy ? (sy - dist) * w + sx : (sy + dist) * w + sx);
+  const fire = (dist) => {
+    A4.gold = 1e10;
+    const n = g4.units.length, okL = g4.launchNuke(A4, 'atom', at(dist));
+    g4.units = g4.units.filter((u) => u.type !== 'missile');
+    return okL && n >= 0;
+  };
+  ok(g4.siloRange(silo) === 180, 'level 1 range 180');
+  ok(g4.launcherFor(A4, at(200)).why === 'range' && !fire(200), 'L1 cannot reach 200');
+  ok(fire(100), 'L1 fires 1st missile');
+  ok(!fire(100) && g4.launcherFor(A4, at(100)).why === 'reload', 'L1 has no second launch within 15s');
+  for (let i = 0; i < 149; i++) g4.step();
+  ok(!fire(100), 'still reloading just before 15s');
+  g4.step();
+  ok(fire(100), 'reloaded after 15s');
+  for (let i = 0; i < 150; i++) g4.step();
+  A4.gold = 1e10; ok(g4.upgrade(A4, siloT), 'launcher upgraded to level 2');
+  ok(g4.siloRange(silo) === 210 && fire(200), 'L2 range 210 reaches 200');
+  ok(fire(100), 'L2 fires a 2nd missile in the window');
+  ok(!fire(100), 'L2 third launch waits for reload');
+  A4.gold = 1e10; g4.upgrade(A4, siloT);
+  ok(fire(100), 'upgrade to L3 adds a launch in the same window');
 }
 if (failed) { console.log(failed + ' FAILED'); process.exit(1); }
 console.log('all rules OK');
