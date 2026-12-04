@@ -91,7 +91,6 @@ function showScreen(name) {
   $('modal').classList.add('hidden');
   document.body.classList.toggle('ingame', name === 'game');
   $('chat').classList.toggle('hidden', !state.net || name === 'menu');
-  $('vignette').classList.toggle('hidden', name === 'game');
   closeCtx();
   state.mode = name;
 }
@@ -357,7 +356,7 @@ function frame(now) {
   } else if (renderer.map) {
     // slow drift across the world behind the menus
     const t = now / 1000;
-    renderer.cam.z = Math.max(renderer.minZ, Math.min(renderer.vw / renderer.map.w, renderer.vh / renderer.map.h) * 2.2);
+    renderer.cam.z = Math.max(renderer.vw / renderer.map.w, renderer.vh / renderer.map.h) * 1.25 + Math.min(renderer.vw / renderer.map.w, renderer.vh / renderer.map.h) * 0.9;
     renderer.cam.x = renderer.map.w * (0.5 + 0.3 * Math.sin(t * 0.035));
     renderer.cam.y = renderer.map.h * (0.45 + 0.1 * Math.sin(t * 0.05));
     renderer.clampCam();

@@ -84,15 +84,29 @@ export function drawGlyph(ctx, type, x, y, size, color = '#fff') {
   ctx.restore();
 }
 
-export function drawBadge(ctx, type, x, y, r, fill, ring = 'rgba(255,255,255,0.85)') {
+export function drawBadge(ctx, type, x, y, r, fill, ring = 'rgba(255,255,255,0.85)', flat = false) {
+  if (!flat) {
+    // soft contact shadow
+    ctx.beginPath();
+    ctx.ellipse(x, y + r * 0.32, r * 1.02, r * 0.86, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(8,14,24,0.32)';
+    ctx.fill();
+  }
   ctx.beginPath();
   ctx.arc(x, y, r, 0, Math.PI * 2);
   ctx.fillStyle = fill;
   ctx.fill();
-  ctx.lineWidth = Math.max(1, r * 0.14);
+  // glossy top light
+  const gr = ctx.createLinearGradient(x, y - r, x, y + r);
+  gr.addColorStop(0, 'rgba(255,255,255,0.28)');
+  gr.addColorStop(0.55, 'rgba(255,255,255,0.02)');
+  gr.addColorStop(1, 'rgba(0,0,0,0.18)');
+  ctx.fillStyle = gr;
+  ctx.fill();
+  ctx.lineWidth = Math.max(1, r * 0.13);
   ctx.strokeStyle = ring;
   ctx.stroke();
-  drawGlyph(ctx, type, x, y, r * 0.72);
+  drawGlyph(ctx, type, x, y + r * 0.02, r * 0.7);
 }
 
 // Small canvas icons for the HTML build bar
@@ -100,7 +114,7 @@ export function iconDataURL(type, px = 64, bg = '#1b2838') {
   const c = document.createElement('canvas');
   c.width = c.height = px;
   const ctx = c.getContext('2d');
-  if (bg) drawBadge(ctx, type, px / 2, px / 2, px * 0.44, bg, 'rgba(255,255,255,0.25)');
+  if (bg) drawBadge(ctx, type, px / 2, px / 2, px * 0.44, bg, 'rgba(255,255,255,0.22)', true);
   else drawGlyph(ctx, type, px / 2, px / 2, px * 0.4);
   return c.toDataURL();
 }

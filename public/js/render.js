@@ -1,5 +1,6 @@
 // Canvas renderer: terrain, territories, buildings, units, labels, effects.
 import { drawBadge, drawGlyph } from './icons.js';
+import { buildMapArt, buildShimmer } from './mapart.js';
 import { TICK_MS, NUKES, SAM_RADIUS, DEFENSE_RADIUS, BOAT_SPEED, BATTLESHIP, TRAIN_SPEED } from './engine/constants.js';
 
 function hsl(h, s, l) {
@@ -15,7 +16,7 @@ export function playerColor(id, isMe) {
   if (isMe) return [235, 64, 52];
   const hue = (id * 137.508 + 200) % 360;
   if (hue > 328 || hue < 22) return hsl((hue + 60) % 360, 62, 52); // keep pure red for the local player
-  const sat = 52 + ((id * 7) % 4) * 8, lig = 46 + ((id * 13) % 3) * 7;
+  const sat = 46 + ((id * 7) % 4) * 6, lig = 49 + ((id * 13) % 3) * 5;
   return hsl(hue, sat, lig);
 }
 
@@ -67,49 +68,48 @@ export class Renderer {
 
   setMap(map) {
     this.map = map;
-    const { w, h, terrain } = map;
-    const c = document.createElement('canvas');
-    c.width = w; c.height = h;
-    const cx = c.getContext('2d');
-    const img = cx.createImageData(w, h);
-    for (let i = 0; i < w * h; i++) {
-      const col = terrainColor(terrain[i]);
-      img.data[i * 4] = col[0]; img.data[i * 4 + 1] = col[1]; img.data[i * 4 + 2] = col[2]; img.data[i * 4 + 3] = 255;
-    }
-    // shoreline foam
-    for (let i = 0; i < w * h; i++) {
-      if (terrain[i] & 3) continue;
-      const x = i % w, y = (i / w) | 0;
-      const near = (x > 0 && terrain[i - 1] & 3) || (x < w - 1 && terrain[i + 1] & 3) || (y > 0 && terrain[i - w] & 3) || (y < h - 1 && terrain[i + w] & 3);
-      if (near) { img.data[i * 4] = 92; img.data[i * 4 + 1] = 164; img.data[i * 4 + 2] = 205; }
-    }
-    cx.putImageData(img, 0, 0);
-    this.terrainCanvas = c;
+    this.art = buildMapArt(map);
+    this.terrainCanvas = this.art.mini;
+    this.shimmer = buildShimmer();
+    this.shimmerPat = null;
     this.fitWorld();
   }
 
   setGame(game, me) {
     this.game = game;
     this.me = me;
-    const { w, h } = game;
+    const { w, h, n } = game, S = (this.S = this.art.scale);
+    const HW = (this.HW = w * S), HH = (this.HH = h * S);
     this.colors = game.players.map((p, i) => (p ? playerColor(i, i === me) : [0, 0, 0]));
-    this.fill = this.colors.map((c, i) => this.pack(c, i === me ? 190 : 175));
-    this.border = this.colors.map((c, i) => this.pack(i === me ? [255, 236, 200] : shade(c, 0.62), 255));
-    const tc = document.createElement('canvas');
-    tc.width = w; tc.height = h;
-    this.terrCtx = tc.getContext('2d');
-    this.terrCanvas = tc;
-    this.terrImg = this.terrCtx.createImageData(w, h);
-    this.buf = new Uint32Array(this.terrImg.data.buffer);
+    const mix = (c, t, k) => c.map((v, j) => Math.round(v + (t[j] - v) * k));
+    this.fill = this.colors.map((c, i) => this.pack(c, i === me ? 158 : 138));
+    this.band = this.colors.map((c, i) => this.pack(mix(c, [255, 255, 255], 0.1), i === me ? 215 : 200));
+    this.border = this.colors.map((c, i) => this.pack(i === me ? [255, 238, 205] : mix(shade(c, 1.15), [255, 255, 255], 0.35), 255));
+    if (!this.terrCanvas || this.terrCanvas.width !== HW) {
+      const tc = document.createElement('canvas');
+      tc.width = HW; tc.height = HH;
+      this.terrCanvas = tc;
+      this.terrCtx = tc.getContext('2d');
+      this.terrImg = this.terrCtx.createImageData(HW, HH);
+      this.buf = new Uint32Array(this.terrImg.data.buffer);
+      this.hiOwner = new Uint16Array(HW * HH);
+    }
     this.shown = Uint16Array.from(game.owner);   // owner as currently displayed
+    this.glow = new Float32Array(n);
+    this.stB = new Uint32Array(n); this.stC = new Uint32Array(n); this.stamp = 0;
     this.queue = [];                             // [tile, revealAt] staggered reveals
     this.qHead = 0;
     this.fading = new Map();                     // tile -> reveal time (glow fade)
-    for (let t = 0; t < w * h; t++) this.px(t);
+    this.dirtyTiles = []; this.recolor = [];
+    this.chunkCols = Math.ceil(w / 32);
+    this.chunkDirty = new Uint8Array(this.chunkCols * Math.ceil(h / 32));
+    this.dirtyChunks = [];
+    for (let t = 0; t < n; t++) this.computeBlock(t);
+    for (let t = 0; t < n; t++) this.colorBlock(t);
+    this.terrCtx.putImageData(this.terrImg, 0, 0);
     game.changed.length = 0;
     this.camTarget = null;
     this.vel = null;
-    this.dirty = true;
     this.fx = [];
     this.labels.clear();
     this.lsmooth = new Map();
@@ -119,37 +119,99 @@ export class Renderer {
 
   pack(c, a) { return ((a << 24) | (c[2] << 16) | (c[1] << 8) | c[0]) >>> 0; }
 
-  px(t, glow = 0) {
-    const g = this.game, O = this.shown, o = O[t];
-    if (!o) { this.buf[t] = 0; this.touch(t); return; }
-    const w = g.w, x = t % w, y = (t / w) | 0;
-    const border = (x > 0 && O[t - 1] !== o) || (x < w - 1 && O[t + 1] !== o) || (y > 0 && O[t - w] !== o) || (y < g.h - 1 && O[t + w] !== o);
-    let c = border ? this.border[o] : this.fill[o];
-    if (glow > 0) {
-      // freshly conquered land glows brighter, then settles to its normal colour
-      const r = c & 255, gg = (c >>> 8) & 255, b = (c >>> 16) & 255, a = c >>> 24;
-      const k = glow * 0.42;
-      c = (((Math.min(255, a + (255 - a) * glow)) << 24) | ((b + (255 - b) * k) << 16) | ((gg + (255 - gg) * k) << 8) | (r + (255 - r) * k)) >>> 0;
+  // Territories are drawn at SCALE x resolution. Each tile's 3x3 block is derived from
+  // its neighbours with the Scale3x pixel-art rule, which rounds off diagonal steps.
+  computeBlock(t) {
+    const g = this.game, w = g.w, h = g.h, O = this.shown, S = this.S, HW = this.HW, HO = this.hiOwner;
+    const x = t % w, y = (t / w) | 0;
+    const E = O[t];
+    const up = y > 0, dn = y < h - 1, lf = x > 0, rt = x < w - 1;
+    const A = up && lf ? O[t - w - 1] : E, B = up ? O[t - w] : E, C = up && rt ? O[t - w + 1] : E;
+    const D = lf ? O[t - 1] : E, F = rt ? O[t + 1] : E;
+    const G = dn && lf ? O[t + w - 1] : E, H = dn ? O[t + w] : E, I = dn && rt ? O[t + w + 1] : E;
+    let e0 = E, e1 = E, e2 = E, e3 = E, e5 = E, e6 = E, e7 = E, e8 = E;
+    if (B !== H && D !== F) {
+      if (D === B) e0 = D;
+      if ((D === B && E !== C) || (B === F && E !== A)) e1 = B;
+      if (B === F) e2 = F;
+      if ((D === B && E !== G) || (D === H && E !== A)) e3 = D;
+      if ((B === F && E !== I) || (H === F && E !== C)) e5 = F;
+      if (D === H) e6 = D;
+      if ((D === H && E !== I) || (H === F && E !== G)) e7 = H;
+      if (H === F) e8 = F;
     }
-    this.buf[t] = c;
-    this.touch(t);
+    const p = y * S * HW + x * S;
+    HO[p] = e0; HO[p + 1] = e1; HO[p + 2] = e2;
+    HO[p + HW] = e3; HO[p + HW + 1] = E; HO[p + HW + 2] = e5;
+    HO[p + 2 * HW] = e6; HO[p + 2 * HW + 1] = e7; HO[p + 2 * HW + 2] = e8;
   }
 
+  // colour a tile's block: crisp outline, a brighter inner band, translucent fill
+  colorBlock(t) {
+    const g = this.game, w = g.w, S = this.S, HW = this.HW, HH = this.HH, HO = this.hiOwner, L = this.art.landMask, buf = this.buf;
+    const x = t % w, y = (t / w) | 0, gl = this.glow[t];
+    const eff = (q) => (L[q] ? HO[q] : 0);
+    for (let j = 0; j < S; j++) {
+      const Y = y * S + j;
+      for (let i = 0; i < S; i++) {
+        const X = x * S + i, p = Y * HW + X;
+        const o = L[p] ? HO[p] : 0;
+        if (!o) { buf[p] = 0; continue; }
+        let c;
+        if ((X > 0 && eff(p - 1) !== o) || (X < HW - 1 && eff(p + 1) !== o) || (Y > 0 && eff(p - HW) !== o) || (Y < HH - 1 && eff(p + HW) !== o)) c = this.border[o];
+        else if ((X > 1 && eff(p - 2) !== o) || (X < HW - 2 && eff(p + 2) !== o) || (Y > 1 && eff(p - 2 * HW) !== o) || (Y < HH - 2 && eff(p + 2 * HW) !== o)) c = this.band[o];
+        else c = this.fill[o];
+        if (gl > 0) {
+          // freshly taken land glows, then settles to its normal colour
+          const r = c & 255, gg = (c >>> 8) & 255, b = (c >>> 16) & 255, a = c >>> 24, k = gl * 0.5;
+          c = (((Math.min(255, a + (255 - a) * gl * 0.8)) << 24) | ((b + (255 - b) * k) << 16) | ((gg + (255 - gg) * k) << 8) | (r + (255 - r) * k)) >>> 0;
+        }
+        buf[p] = c;
+      }
+    }
+  }
+
+  // territory pixels are uploaded in 32x32-tile chunks, only where something changed
   touch(t) {
     const w = this.game.w, x = t % w, y = (t / w) | 0;
-    if (x < this.dx0) this.dx0 = x; if (x > this.dx1) this.dx1 = x;
-    if (y < this.dy0) this.dy0 = y; if (y > this.dy1) this.dy1 = y;
+    const c = (y >> 5) * this.chunkCols + (x >> 5);
+    if (!this.chunkDirty[c]) { this.chunkDirty[c] = 1; this.dirtyChunks.push(c); }
   }
 
   reveal(t, now, glow) {
-    const g = this.game, w = g.w, x = t % w;
-    this.shown[t] = g.owner[t];
-    if (glow && this.shown[t]) this.fading.set(t, now); else this.fading.delete(t);
-    this.px(t, glow ? 1 : 0);
-    if (x > 0 && !this.fading.has(t - 1)) this.px(t - 1);
-    if (x < w - 1 && !this.fading.has(t + 1)) this.px(t + 1);
-    if (t >= w && !this.fading.has(t - w)) this.px(t - w);
-    if (t + w < g.n && !this.fading.has(t + w)) this.px(t + w);
+    this.shown[t] = this.game.owner[t];
+    if (glow && this.shown[t]) { this.fading.set(t, now); this.glow[t] = 1; }
+    else if (this.glow[t]) { this.fading.delete(t); this.glow[t] = 0; }
+    this.dirtyTiles.push(t);
+  }
+
+  // rebuild the blocks around changed tiles, then recolour a 1-tile ring around them
+  flushTerritory() {
+    const g = this.game, w = g.w, h = g.h;
+    const st = ++this.stamp, B = [], C = [];
+    for (const t of this.dirtyTiles) {
+      const x = t % w, y = (t / w) | 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const m = yy * w + xx;
+        if (this.stB[m] !== st) { this.stB[m] = st; B.push(m); }
+      }
+    }
+    for (const m of B) this.computeBlock(m);
+    for (const m of B) {
+      const x = m % w, y = (m / w) | 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const q = yy * w + xx;
+        if (this.stC[q] !== st) { this.stC[q] = st; C.push(q); }
+      }
+    }
+    for (const q of this.recolor) if (this.stC[q] !== st) { this.stC[q] = st; C.push(q); }
+    for (const q of C) { this.colorBlock(q); this.touch(q); }
+    this.dirtyTiles.length = 0;
+    this.recolor.length = 0;
   }
 
   // Ownership changes from the last tick(s) are revealed one by one across the
@@ -157,7 +219,6 @@ export class Renderer {
   // instead of jumping 10 times a second.
   syncTerritory(now) {
     const g = this.game, ch = g.changed;
-    this.dx0 = 1e9; this.dy0 = 1e9; this.dx1 = -1; this.dy1 = -1;
     if (ch.length) {
       const backlog = this.queue.length - this.qHead;
       if (ch.length + backlog > 12000) {
@@ -177,14 +238,44 @@ export class Renderer {
     while (this.qHead < Q.length && Q[this.qHead][1] <= now) this.reveal(Q[this.qHead++][0], now, true);
     if (this.qHead > 4096) { this.queue = Q.slice(this.qHead); this.qHead = 0; }
     for (const [t, t0] of this.fading) {
-      const k = 1 - (now - t0) / 450;
-      if (k <= 0) { this.fading.delete(t); this.px(t); }
-      else this.px(t, k * k);
+      const k = 1 - (now - t0) / 520;
+      if (k <= 0) { this.fading.delete(t); this.glow[t] = 0; }
+      else this.glow[t] = k * k;
+      this.recolor.push(t);
     }
-    if (this.dx1 >= 0) {
-      this.terrCtx.putImageData(this.terrImg, 0, 0, this.dx0, this.dy0, this.dx1 - this.dx0 + 1, this.dy1 - this.dy0 + 1);
+    if (this.dirtyTiles.length || this.recolor.length) this.flushTerritory();
+    if (this.dirtyChunks.length) {
+      const S = this.S, C = 32 * S;
+      for (const c of this.dirtyChunks) {
+        this.chunkDirty[c] = 0;
+        const cx = (c % this.chunkCols) * C, cy = Math.floor(c / this.chunkCols) * C;
+        this.terrCtx.putImageData(this.terrImg, 0, 0, cx, cy, Math.min(C, this.HW - cx), Math.min(C, this.HH - cy));
+      }
+      this.dirtyChunks.length = 0;
     }
   }
+
+  // painted terrain: ocean, animated shimmer, land
+  drawTerrain(ctx, ox, oy, z, now) {
+    const W = this.map.w * z, H = this.map.h * z;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'low';
+    ctx.drawImage(this.art.water, ox, oy, W, H);
+    if (z > 2.4) {
+      if (!this.shimmerPat) this.shimmerPat = ctx.createPattern(this.shimmer, 'repeat');
+      const pat = this.shimmerPat, k = (z * 22) / 256, t = now / 1000;
+      ctx.save();
+      ctx.beginPath(); ctx.rect(Math.max(0, ox), Math.max(0, oy), Math.min(this.vw, W), Math.min(this.vh, H)); ctx.clip();
+      ctx.fillStyle = pat;
+      ctx.globalAlpha = Math.min(0.1, (z - 2.4) * 0.05);
+      pat.setTransform(new DOMMatrix([k, 0, 0, k, ox + t * 6 * z * 0.1, oy + t * 3 * z * 0.1]));
+      ctx.fillRect(0, 0, this.vw, this.vh);
+      ctx.restore();
+    }
+    // zoomed out: use a pre-filtered half-size copy instead of shrinking the 3x art every frame
+    ctx.drawImage(z < 1.6 ? this.art.landSmall : this.art.land, ox, oy, W, H);
+  }
+
 
   // ---------------------------------------------------------------- smooth camera
   updateCamera(dt) {
@@ -307,19 +398,17 @@ export class Renderer {
     this.updateCamera(frameDt);
     this.lastDraw = now;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.fillStyle = '#1c4a72';
+    ctx.fillStyle = '#163f6b';
     ctx.fillRect(0, 0, this.vw, this.vh);
     if (!this.map) return;
     const z = this.cam.z;
     const [ox, oy] = this.toScreen(0, 0);
-    ctx.imageSmoothingEnabled = z < 6;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(this.terrainCanvas, ox, oy, this.map.w * z, this.map.h * z);
-    ctx.imageSmoothingEnabled = false;
+    this.drawTerrain(ctx, ox, oy, z, now);
     if (!g) return;
-    if (this.dirty) { this.terrCtx.putImageData(this.terrImg, 0, 0); this.dirty = false; }
     this.syncTerritory(now);
+    ctx.imageSmoothingEnabled = true;
     ctx.drawImage(this.terrCanvas, ox, oy, g.w * z, g.h * z);
+    ctx.imageSmoothingEnabled = true;
 
     for (const f of g.fx) this.fx.push({ ...f, t0: now });
     g.fx.length = 0;
@@ -380,25 +469,29 @@ export class Renderer {
       const L = S.get(id);
       const p = g.players[id];
       const rpx = L.r * z;
-      const size = Math.min(48, rpx * 0.9, (rpx * 2.4) / (p.name.length * 0.55 + 0.6));
-      if (size < 5.5) continue;
+      const size = Math.min(44, rpx * 0.82, (rpx * 2.3) / (p.name.length * 0.56 + 0.6));
+      if (size < 6) continue;
       const [sx, sy] = this.toScreen(L.x, L.y);
       if (!this.visible(sx, sy, 100)) continue;
-      ctx.font = `700 ${size}px Rubik, system-ui, sans-serif`;
-      ctx.lineWidth = Math.max(2, size * 0.18);
-      ctx.strokeStyle = 'rgba(10,16,26,0.75)';
-      const ally = this.allies && this.allies.has(id);
-      ctx.fillStyle = ally ? '#a8dcff' : '#fff';
+      ctx.globalAlpha = Math.min(1, (size - 6) / 4);  // fade in as the nation grows
+      const ally = this.allies && this.allies.has(id), mine = id === this.me;
       const label = ally ? '\u2726 ' + p.name : p.name;
-      ctx.strokeText(label, sx, sy - size * 0.45);
-      ctx.fillText(label, sx, sy - size * 0.45);
-      const ts = size * 0.8;
-      ctx.font = `800 ${ts}px Rubik, system-ui, sans-serif`;
-      ctx.lineWidth = Math.max(2, ts * 0.18);
-      ctx.strokeText(fmt(p.troops), sx, sy + size * 0.55);
-      ctx.fillStyle = id === this.me ? '#ffd27a' : '#f2f2f2';
-      ctx.fillText(fmt(p.troops), sx, sy + size * 0.55);
+      const ny = sy - size * 0.38, ty = sy + size * 0.52;
+      ctx.font = `700 ${size}px Rubik, system-ui, sans-serif`;
+      ctx.lineWidth = Math.max(2.2, size * 0.2);
+      ctx.strokeStyle = 'rgba(8,14,26,0.62)';
+      ctx.strokeText(label, sx, ny);
+      ctx.fillStyle = ally ? '#b4e1ff' : mine ? '#fff6e6' : '#ffffff';
+      ctx.fillText(label, sx, ny);
+      const ts = size * 0.66;
+      ctx.font = `600 ${ts}px Rubik, system-ui, sans-serif`;
+      ctx.lineWidth = Math.max(2, ts * 0.22);
+      ctx.strokeStyle = 'rgba(8,14,26,0.55)';
+      ctx.strokeText(fmt(p.troops), sx, ty);
+      ctx.fillStyle = mine ? '#ffd27a' : 'rgba(240,244,250,0.92)';
+      ctx.fillText(fmt(p.troops), sx, ty);
     }
+    ctx.globalAlpha = 1;
 
     this.drawFx(now);
   }
@@ -542,14 +635,32 @@ export class Renderer {
       }
       ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 2; ctx.stroke();
       const [hx, hy] = this.toScreen(...arc(f));
-      ctx.fillStyle = u.kind === 'hydrogen' ? '#ff4fd8' : '#ffb02e';
-      ctx.beginPath(); ctx.arc(hx, hy, 4 + Math.sin(now / 60) * 1.2, 0, Math.PI * 2); ctx.fill();
+      const hc = u.kind === 'hydrogen' ? '255,79,216' : '255,176,46';
+      const gl = ctx.createRadialGradient(hx, hy, 0, hx, hy, 14);
+      gl.addColorStop(0, `rgba(${hc},0.7)`); gl.addColorStop(1, `rgba(${hc},0)`);
+      ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(hx, hy, 14, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fff8e8';
+      ctx.beginPath(); ctx.arc(hx, hy, 3 + Math.sin(now / 60) * 0.8, 0, Math.PI * 2); ctx.fill();
       return;
     }
     const pos = this.unitPos(u, alpha);
     const [sx, sy] = this.toScreen(pos.x, pos.y);
     if (!this.visible(sx, sy)) return;
     const s = Math.max(5, Math.min(16, z * 2.2)) * (u.type === 'battleship' ? 1.35 : u.type === 'trade' ? 0.85 : 1);
+    if (u.pi < u.path.length - 1 && z > 1.4) {
+      // foam wake
+      const sp = u.type === 'boat' ? BOAT_SPEED : u.type === 'trade' ? 1.5 : 1;
+      const fi = u.pi + sp * alpha;
+      for (let k = 1; k <= 6; k++) {
+        const f0 = fi - k * 1.1;
+        if (f0 < 0) break;
+        const [wx, wy] = this.toScreen(...this.pathPos(u.path, f0));
+        ctx.beginPath();
+        ctx.arc(wx, wy, Math.max(1, s * (0.22 + k * 0.07)), 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(235,248,255,${0.32 * (1 - k / 7)})`;
+        ctx.fill();
+      }
+    }
     ctx.save();
     ctx.translate(sx, sy);
     if (u.type === 'battleship' && this.selected === u.id) {
@@ -667,6 +778,14 @@ export class Renderer {
         const [sx, sy] = this.toScreen(f.x + 0.5, f.y + 0.5);
         const k = age / dur;
         const R = f.r * z;
+        if (age < 0.35 && this.visible(sx, sy, R + 200)) {
+          // flash
+          ctx.fillStyle = `rgba(255,246,220,${(f.big ? 0.42 : 0.24) * (1 - age / 0.35)})`;
+          ctx.fillRect(0, 0, this.vw, this.vh);
+        }
+        // shockwave
+        ctx.beginPath(); ctx.arc(sx, sy, R * (0.2 + k * 2.2), 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(255,255,255,${0.35 * (1 - k) * (1 - k)})`; ctx.lineWidth = Math.max(1.5, R * 0.06 * (1 - k)); ctx.stroke();
         ctx.beginPath(); ctx.arc(sx, sy, R * (0.3 + k * 0.9), 0, Math.PI * 2);
         const gr = ctx.createRadialGradient(sx, sy, 0, sx, sy, Math.max(1, R * (0.3 + k * 0.9)));
         gr.addColorStop(0, `rgba(255,255,220,${0.95 * (1 - k)})`);
