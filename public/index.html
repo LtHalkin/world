@@ -75,32 +75,43 @@
 
   <!-- ============ LOBBY ============ -->
   <section id="lobby" class="screen hidden">
-    <div class="menu-card lobby-card">
-      <div class="lobby-head">
-        <div>
-          <span class="opt-label" id="lobbyKind">Private room</span>
-          <h2 class="lobby-title"><span id="lobbyCode">-----</span></h2>
+    <div class="home">
+      <header class="home-brand">
+        <div class="logo home-logo" aria-hidden="true">TERRA<span>CONQUEST</span></div>
+        <p class="home-tagline">Build cities, connect them by rail and decide who to trust.</p>
+      </header>
+      <div class="home-panel lobby-panel">
+        <div class="lobby-head">
+          <div class="lobby-id">
+            <span class="home-label" id="lobbyKind">Private room</span>
+            <h2 class="lobby-title"><span id="lobbyCode">-----</span></h2>
+          </div>
+          <button class="chip-btn" id="copyLink">Copy invite link</button>
         </div>
-        <button class="chip-btn" id="copyLink">Copy invite link</button>
+        <div class="lobby-status"><span class="pulse"></span><span id="lobbyInfo">Connecting…</span></div>
+        <div class="lobby-roster">
+          <span class="home-label">Commanders</span>
+          <ul id="lobbyPlayers"></ul>
+        </div>
+        <div id="lobbySettings">
+          <div class="home-opt">
+            <span class="home-label">Bot difficulty</span>
+            <div class="seg" id="mpDifficulty"><button data-v="easy">Easy</button><button data-v="medium">Medium</button><button data-v="hard">Hard</button><button data-v="insane">Insane</button></div>
+          </div>
+          <div class="home-opt">
+            <span class="home-label">Nations</span>
+            <div class="seg" id="mpNations"><button data-v="20">20</button><button data-v="40">40</button><button data-v="60">60</button><button data-v="100">100</button><button data-v="140">All</button></div>
+          </div>
+          <div class="home-opt">
+            <span class="home-label">Match length</span>
+            <div class="seg" id="mpDuration"><button data-v="10">10m</button><button data-v="20">20m</button><button data-v="30">30m</button><button data-v="45">45m</button></div>
+          </div>
+        </div>
+        <div class="lobby-actions">
+          <button class="big-btn home-launch" id="startRoom">Start game</button>
+          <button class="link-btn" id="leaveLobby">Leave room</button>
+        </div>
       </div>
-      <div class="lobby-status"><span class="pulse"></span><span id="lobbyInfo">Connecting…</span></div>
-      <ul id="lobbyPlayers"></ul>
-      <div id="lobbySettings">
-        <div class="opt-group">
-          <span class="opt-label">Bot difficulty</span>
-          <div class="seg" id="mpDifficulty"><button data-v="easy">Easy</button><button data-v="medium">Medium</button><button data-v="hard">Hard</button><button data-v="insane">Insane</button></div>
-        </div>
-        <div class="opt-group">
-          <span class="opt-label">Nations</span>
-          <div class="seg" id="mpNations"><button data-v="20">20</button><button data-v="40">40</button><button data-v="60">60</button><button data-v="100">100</button><button data-v="140">All</button></div>
-        </div>
-        <div class="opt-group">
-          <span class="opt-label">Match length</span>
-          <div class="seg" id="mpDuration"><button data-v="10">10m</button><button data-v="20">20m</button><button data-v="30">30m</button><button data-v="45">45m</button></div>
-        </div>
-      </div>
-      <button class="big-btn" id="startRoom">Start game</button>
-      <button class="link-btn" id="leaveLobby">Leave room</button>
     </div>
   </section>
 

@@ -90,6 +90,7 @@ function showScreen(name) {
   $('modal').classList.add('hidden');
   document.body.classList.toggle('ingame', name === 'game');
   document.body.classList.toggle('home', name === 'menu');
+  document.body.classList.toggle('in-lobby', name === 'lobby');
   $('chat').classList.toggle('hidden', !state.net || name === 'menu');
   closeCtx();
   state.mode = name;
@@ -357,7 +358,7 @@ function frame(now) {
       if (state.turns.length >= 100) $('loadingTxt').textContent = `Catching up… ${state.turns.length} turns`;
     }
     updateHud();
-  } else if (renderer.map && state.mode === 'menu') {
+  } else if (renderer.map && (state.mode === 'menu' || state.mode === 'lobby')) {
     homeCamera(now);
   } else if (renderer.map) {
     // slow drift across the world behind the menus
@@ -372,16 +373,19 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 
-// Homepage composition: Europe, the Mediterranean and North Africa are framed in
-// the open space left by the wordmark and the setup panel, with a very slow sway.
+// Homepage and lobby composition: Europe, the Mediterranean and North Africa are
+// framed in the open space left by the wordmark and the panel, with a very slow
+// sway. The camera eases toward that framing, so moving between the two screens
+// (or back from a game) glides instead of jumping.
 const HOME_LON = [-13, 40], HOME_LAT = [63, 15];
 function homeCamera(now) {
   const m = renderer.map, vw = renderer.vw, vh = renderer.vh;
   const lonX = (lon) => ((lon + 180) / 360) * m.w;
   const latY = (lat) => ((m.latTop - lat) / (m.latTop - m.latBottom)) * m.h;
   const bx0 = lonX(HOME_LON[0]), bx1 = lonX(HOME_LON[1]), by0 = latY(HOME_LAT[0]), by1 = latY(HOME_LAT[1]);
-  const brand = document.querySelector('.home-brand').getBoundingClientRect();
-  const panel = document.querySelector('.home-panel').getBoundingClientRect();
+  const scr = document.getElementById(state.mode);
+  const brand = scr.querySelector('.home-brand').getBoundingClientRect();
+  const panel = scr.querySelector('.home-panel').getBoundingClientRect();
   let r;
   if (panel.left > vw * 0.4) r = { l: 24, r: panel.left - 32, t: brand.top + brand.height * 0.45, b: vh - 24 }; // side by side
   else r = { l: 0, r: vw, t: 0, b: Math.max(panel.top, vh * 0.3) };                                           // stacked (phone)
@@ -389,9 +393,16 @@ function homeCamera(now) {
   // never magnify past the painted map's native resolution, so coastlines stay crisp
   const z = Math.min(rw / (bx1 - bx0), rh / (by1 - by0), (renderer.art ? renderer.art.scale : 3) * 0.86);
   const t = now / 1000;
-  renderer.cam.z = z;
-  renderer.cam.x = (bx0 + bx1) / 2 - ((r.l + r.r) / 2 - vw / 2) / z + Math.sin(t * 0.05) * 2.2;
-  renderer.cam.y = (by0 + by1) / 2 - ((r.t + r.b) / 2 - vh / 2) / z + Math.sin(t * 0.037) * 1.4;
+  const tx = (bx0 + bx1) / 2 - ((r.l + r.r) / 2 - vw / 2) / z + Math.sin(t * 0.05) * 2.2;
+  const ty = (by0 + by1) / 2 - ((r.t + r.b) / 2 - vh / 2) / z + Math.sin(t * 0.037) * 1.4;
+  const cam = renderer.cam, dt = Math.min(0.1, (now - (homeCamera.last || now)) / 1000);
+  homeCamera.last = now;
+  const far = Math.abs(Math.log(cam.z / z)) > 3 || !homeCamera.started;
+  const k = far ? 1 : 1 - Math.exp(-dt * 3.5);
+  homeCamera.started = true;
+  cam.z *= Math.pow(z / cam.z, k);
+  cam.x += (tx - cam.x) * k;
+  cam.y += (ty - cam.y) * k;
   renderer.clampCam();
 }
 
