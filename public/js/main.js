@@ -10,6 +10,11 @@ import { NetClient } from './net.js';
 import { iconDataURL } from './icons.js';
 
 const $ = (id) => document.getElementById(id);
+// The HUD refreshes every tick. Writing a value that hasn't changed still makes the
+// browser redo style and layout, so these only touch the DOM on a real change.
+function setText(el, v) { if (typeof el === 'string') el = $(el); if (el.textContent !== v) el.textContent = v; }
+function setStyle(el, prop, v) { if (typeof el === 'string') el = $(el); const k = '_st_' + prop; if (el[k] !== v) { el[k] = v; el.style[prop] = v; } }
+const pct = (v) => Math.round(v * 10) / 10 + '%';
 const esc = (s) => String(s).replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' })[c]);
 const canvas = $('game');
 const renderer = new Renderer(canvas);
@@ -43,13 +48,38 @@ const state = {
 };
 
 // ------------------------------------------------------------------ loading
+// the terrain is ~500 KB raw but ~80 KB gzipped: fetch the packed copy where the
+// browser can unpack it, the raw file otherwise
+async function fetchTerrain() {
+  if (typeof DecompressionStream === 'function') {
+    try {
+      const r = await fetch('/map.bin.gz');
+      if (r.ok) return await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    } catch {}
+  }
+  return (await fetch('/map.bin')).arrayBuffer();
+}
 async function loadMap() {
   const [meta, bin] = await Promise.all([
     fetch('/map.json').then((r) => r.json()),
-    fetch('/map.bin').then((r) => r.arrayBuffer()),
+    fetchTerrain(),
   ]);
   state.map = { ...meta, terrain: new Uint8Array(bin) };
   renderer.setMap(state.map);
+  prepareSeas(state.map);
+}
+
+// Ocean routes use precomputed landmarks (~0.2s on a laptop, more on a phone).
+// They are built in a background worker while the player is on the menu, so neither
+// loading nor the first ships of a match have to wait. If the worker can't run, a
+// game computes them itself when first needed.
+function prepareSeas(map) {
+  try {
+    const wk = new Worker('/js/engine/prep-worker.js', { type: 'module' });
+    wk.onmessage = (e) => { Game.installLandmarks(map, e.data); wk.terminate(); };
+    wk.onerror = () => wk.terminate();
+    wk.postMessage({ w: map.w, h: map.h, terrain: map.terrain });
+  } catch {}
 }
 
 // ------------------------------------------------------------------ menu
@@ -529,45 +559,46 @@ function updateHud() {
   // spawn phase / timer
   const inSpawn = g.tick < g.spawnTicks;
   const secs = inSpawn ? Math.ceil((g.spawnTicks - g.tick) / 10) : Math.max(0, Math.ceil((g.maxTicks - g.tick) / 10));
-  $('timer').textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+  setText('timer', `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`);
   $('timer').parentElement.classList.toggle('warn', !inSpawn && secs < 120);
   const cm = $('centerMsg');
   if (inSpawn) {
-    cm.style.opacity = 1;
-    cm.querySelector('.big').textContent = p.spawned ? 'READY' : 'CHOOSE YOUR LAND';
-    cm.querySelector('.small').textContent = p.spawned ? `Click elsewhere to move · war begins in ${secs}s` : `Click anywhere on land to place your nation · ${secs}s`;
+    setStyle(cm, 'opacity', '1');
+    setText(cm.querySelector('.big'), p.spawned ? 'READY' : 'CHOOSE YOUR LAND');
+    setText(cm.querySelector('.small'), p.spawned ? `Click elsewhere to move · war begins in ${secs}s` : `Click anywhere on land to place your nation · ${secs}s`);
   } else if (g.tick < g.spawnTicks + 40) {
-    cm.style.opacity = 1;
-    cm.querySelector('.big').textContent = 'THE WAR BEGINS';
-    cm.querySelector('.small').textContent = `Expand, build and outlast ${g.players.length - 2} nations`;
+    setStyle(cm, 'opacity', '1');
+    setText(cm.querySelector('.big'), 'THE WAR BEGINS');
+    setText(cm.querySelector('.small'), `Expand, build and outlast ${g.players.length - 2} nations`);
     if (!state.spawnFocused && p.spawnTile >= 0) { state.spawnFocused = true; renderer.glideTo((p.spawnTile % g.w) + 0.5, Math.floor(p.spawnTile / g.w) + 0.5, Math.max(renderer.cam.z, 3)); }
-  } else cm.style.opacity = 0;
+  } else setStyle(cm, 'opacity', '0');
 
   // stats
   const max = g.maxTroops(p);
-  $('troopsTxt').textContent = fmt(p.troops);
-  $('troopRate').textContent = (p.troopRate >= 0 ? '+' : '') + fmt(p.troopRate) + '/s';
+  setText('troopsTxt', fmt(p.troops));
+  setText('troopRate', (p.troopRate >= 0 ? '+' : '') + fmt(p.troopRate) + '/s');
   $('troopRate').classList.toggle('neg', p.troopRate < 0);
-  $('troopMeter').style.width = Math.min(100, (p.troops / max) * 100) + '%';
+  setStyle('troopMeter', 'width', pct(Math.min(100, (p.troops / max) * 100)));
   $('troopMeter').classList.toggle('over', p.troops > max);
-  $('goldTxt').textContent = fmt(p.gold);
-  $('goldRate').textContent = '+' + fmt(p.goldRate) + '/s';
-  $('sendsTxt').textContent = fmt(p.troops * state.ratio);
+  setText('goldTxt', fmt(p.gold));
+  setText('goldRate', '+' + fmt(p.goldRate) + '/s');
+  setText('sendsTxt', fmt(p.troops * state.ratio));
   const rf = $('reinforceBtn');
   const rfWait = Math.max(0, p.reinforceAt - g.tick);
   const rfErr = g.reinforceState(p);
   rf.classList.toggle('ready', !rfErr);
   rf.classList.toggle('poor', p.gold < REINFORCE_COST);
-  rf.querySelector('.rf-sub').textContent = rfWait > 0 ? `${Math.ceil(rfWait / 10)}s` : fmt(REINFORCE_COST);
-  rf.style.setProperty('--cd', rfWait > 0 ? (rfWait / REINFORCE_COOLDOWN) * 100 + '%' : '0%');
+  setText(rf.querySelector('.rf-sub'), rfWait > 0 ? `${Math.ceil(rfWait / 10)}s` : fmt(REINFORCE_COST));
+  const cd = rfWait > 0 ? pct((rfWait / REINFORCE_COOLDOWN) * 100) : '0%';
+  if (rf._cd !== cd) { rf._cd = cd; rf.style.setProperty('--cd', cd); }
 
   for (const b of $('buildBar').children) {
     const id = b.dataset.id;
     const cost = g.costFor(p, id);
-    b.querySelector('.cost').textContent = fmt(cost);
+    setText(b.querySelector('.cost'), fmt(cost));
     b.classList.toggle('poor', p.gold < cost);
     const n = BUILDINGS[id] ? p.s[id].length : id === 'battleship' ? p.battleships : 0;
-    b.querySelector('.cnt').textContent = n ? n : '';
+    setText(b.querySelector('.cnt'), n ? String(n) : '');
   }
 
   // active attacks (outgoing + incoming)
@@ -586,7 +617,7 @@ function updateHud() {
   // alliances
   const allies = g.alliesOf(state.me);
   renderer.allies = new Set(allies);
-  $('allyCount').textContent = '🤝 ' + allies.length;
+  setText('allyCount', '🤝 ' + allies.length);
   updateRequests();
 
   // ranking + world control
@@ -595,15 +626,15 @@ function updateHud() {
     const rank = g.ranking();
     const myRank = rank.indexOf(p) + 1;
     const share = (p.tiles / g.landTotal) * 100;
-    $('rankTxt').textContent = p.alive ? `#${myRank} of ${rank.length}` : 'Eliminated';
-    $('landTxt').textContent = share.toFixed(share < 10 ? 2 : 1) + '% land';
+    setText('rankTxt', p.alive ? `#${myRank} of ${rank.length}` : 'Eliminated');
+    setText('landTxt', share.toFixed(share < 10 ? 2 : 1) + '% land');
     const leader = rank[0];
-    $('ctrlMe').style.width = Math.min(100, share) + '%';
-    $('ctrlLeader').style.width = leader ? Math.min(100, (leader.tiles / g.landTotal) * 100) + '%' : '0';
-    $('ctrlMe').style.background = css(renderer.colors[state.me]);
-    $('ctrlMe').style.color = css(renderer.colors[state.me]);
-    $('ctrlSub').textContent = leader ? (leader === p ? `👑 You lead with ${share.toFixed(1)}%` : `👑 ${leader.name} leads with ${((leader.tiles / g.landTotal) * 100).toFixed(1)}%`) : '';
-    $('goalTxt').textContent = `GOAL ${Math.round(WIN_SHARE * 100)}%`;
+    setStyle('ctrlMe', 'width', pct(Math.min(100, share)));
+    setStyle('ctrlLeader', 'width', leader ? pct(Math.min(100, (leader.tiles / g.landTotal) * 100)) : '0');
+    setStyle('ctrlMe', 'background', css(renderer.colors[state.me]));
+    setStyle('ctrlMe', 'color', css(renderer.colors[state.me]));
+    setText('ctrlSub', leader ? (leader === p ? `👑 You lead with ${share.toFixed(1)}%` : `👑 ${leader.name} leads with ${((leader.tiles / g.landTotal) * 100).toFixed(1)}%`) : '');
+    setText('goalTxt', `GOAL ${Math.round(WIN_SHARE * 100)}%`);
     if (!$('leaderboard').classList.contains('hidden')) renderBoard(rank);
   }
 
@@ -662,9 +693,9 @@ function updateRequests() {
       box.prepend(el);
       state.reqCards.set(r.id, el);
     }
-    el.querySelector('.rq-bar').style.width = Math.max(0, 100 - ((g.tick - r.tick) / ALLY_REQUEST_TICKS) * 100) + '%';
+    setStyle(el.querySelector('.rq-bar'), 'width', pct(Math.max(0, 100 - ((g.tick - r.tick) / ALLY_REQUEST_TICKS) * 100)));
     const amt = el.querySelector('.rq-amt');
-    if (amt) amt.textContent = `(${fmt(Math.floor(myPlayer().gold * GOLD_REQUEST_SHARE))})`;
+    if (amt) setText(amt, `(${fmt(Math.floor(myPlayer().gold * GOLD_REQUEST_SHARE))})`);
   }
   for (const [id, el] of state.reqCards) if (!live.has(id)) { el.remove(); state.reqCards.delete(id); }
 }
@@ -710,10 +741,12 @@ function endScreen(won, eliminated) {
 }
 
 // ------------------------------------------------------------------ tooltip & nuke info
-function placeAt(el, x, y) {
-  const r = el.getBoundingClientRect();
-  el.style.left = Math.max(8, Math.min(window.innerWidth - r.width - 8, x + 16)) + 'px';
-  el.style.top = Math.max(8, Math.min(window.innerHeight - r.height - 8, y + 16)) + 'px';
+// measuring forces a layout, so it is done only when the content changed
+function placeAt(el, x, y, remeasure = true) {
+  if (remeasure || !el._size) { const r = el.getBoundingClientRect(); el._size = [r.width, r.height]; }
+  const [w, h] = el._size;
+  setStyle(el, 'left', Math.max(8, Math.min(window.innerWidth - w - 8, x + 16)) + 'px');
+  setStyle(el, 'top', Math.max(8, Math.min(window.innerHeight - h - 8, y + 16)) + 'px');
 }
 function nationTag(p) {
   if (p.id === state.me) return '<span class="tag ally" style="background:rgba(245,165,36,.2);color:#ffd27a">You</span>';
@@ -748,15 +781,17 @@ function updateTooltip() {
     for (const s of me.s.silo) reach = Math.max(reach, g.siloRange(s));
     const allyTgt = tgt && g.allied(tgt.id, state.me);
     const betray = tgt && me.betray && me.betray.target === tgt.id && g.tick <= me.betray.until;
-    ni.innerHTML = `<div class="title">☢ Launch ${UNITS_BUY[kind].name}</div>
+    const html = `<div class="title">☢ Launch ${UNITS_BUY[kind].name}</div>
       <div class="row2"><span>Cost</span><span class="${me.gold < cost ? 'warn' : ''}">${fmt(cost)} gold</span></div>
       <div class="row2"><span>Blast radius</span><span>${R} tiles (${tiles} enemy land)</span></div>
       <div class="row2"><span>Target</span><span>${tgt ? esc(tgt.name) : 'Unclaimed'}</span></div>
       <div class="row2"><span>Air defense</span><span class="${sams ? 'warn' : ''}">${sams ? sams + ' SAM' + (sams > 1 ? 's cover' : ' covers') + ' this target' : 'None'}</span></div>
       <div class="hint">${allyTgt ? '<span class="warn">This is your ally — break the alliance first</span>' : betray ? `<span class="warn">Betrayal! ${Math.round(BETRAYAL_LOSS * 100)}% of your troops will desert</span>` : lf.why === 'none' ? '<span class="warn">Build a Missile Launcher first</span>' : lf.why === 'range' ? '<span class="warn">Out of range — your launchers reach ' + reach + ' tiles</span>' : lf.why === 'reload' ? 'Launchers in range are reloading…' : `Click to launch · ${g.siloShotsLeft(lf.silo)} ready at the nearest launcher`}</div>`;
+    const changed = html !== ni._html || ni.classList.contains('hidden');
+    if (html !== ni._html) { ni._html = html; ni.innerHTML = html; }
     ni.classList.remove('hidden');
     tip.classList.add('hidden');
-    placeAt(ni, x, y);
+    placeAt(ni, x, y, changed);
     return;
   }
   ni.classList.add('hidden');
@@ -766,8 +801,10 @@ function updateTooltip() {
   const p = g.players[o];
   const s = structNear(t, o);
   const key = `${o}|${s ? s.tile + ':' + s.level : ''}|${g.tick}`;
+  let changed = tip.classList.contains('hidden');
   if (key !== tipKey) {
     tipKey = key;
+    changed = true;
     tip.innerHTML = `<div class="tt-head"><span class="swatch" style="background:${css(renderer.colors[o])}"></span>${esc(p.name)} ${nationTag(p)}</div>
       <div class="row2"><span>Troops</span><span>${fmt(p.troops)}</span></div>
       <div class="row2"><span>Land</span><span>${((p.tiles / g.landTotal) * 100).toFixed(2)}%</span></div>
@@ -776,7 +813,7 @@ function updateTooltip() {
       <div class="hint" style="color:#8a9ab0">${o === state.me ? (s ? 'Click to manage this building' : 'Right-click to build here') : 'Right-click for diplomacy'}</div>`;
   }
   tip.classList.remove('hidden');
-  placeAt(tip, x, y);
+  placeAt(tip, x, y, changed);
 }
 
 let toastTimer = 0;

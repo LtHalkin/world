@@ -47,7 +47,7 @@ function serveAsset(req, url) {
   if (p.endsWith('/')) p += 'index.html';
   const a = ASSETS[p];
   if (!a) return new Response('Not found', { status: 404 });
-  const etag = `"${BUILD_ID}"`;
+  const etag = `"${a.etag || BUILD_ID}"`;
   const headers = {
     'content-type': a.type,
     etag,

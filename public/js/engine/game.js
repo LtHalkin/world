@@ -5,7 +5,16 @@ import {
   BOAT_SPEED, MAX_BOATS, TRADE_INTERVAL, BATTLESHIP, SPAWN_RADIUS, MAX_LEVEL, ALLY_REQUEST_TICKS, GOLD_REQUEST_SHARE, GOLD_REQUEST_COOLDOWN, BETRAYAL_TICKS, BETRAYAL_LOSS, REINFORCE_COST, REINFORCE_SHARE, REINFORCE_COOLDOWN, REINFORCE_CAP, RAIL_RADIUS, RAIL_RADIUS_LEVEL, TRAIN_INTERVAL, TRAIN_SPEED, TRAIN_GOLD, TRAIN_GOLD_LEVEL, MAX_TRAINS, START_TROOPS, START_GOLD, WIN_SHARE, TICKS_PER_SEC,
 } from './constants.js';
 import { RNG, Heap } from './util.js';
+import { SeaSearch } from './sea.js';
 import { botThink, botAnswerAlliance, botAnswerGold } from './ai.js';
+
+// Sea-distance landmarks depend only on the terrain, so they are computed once per map
+// and shared by every game on it (see Game.prepareMap).
+const LANDMARKS = new WeakMap();
+const MAX_TRADE_SHIPS = 90;
+const TRADE_SEARCH_BUDGET = 2500;   // sea tiles explored per tick for a new trade route
+const SEA_LANDMARKS = 10;
+const FAR = 65535;
 
 const STRUCT_TYPES = Object.keys(BUILDINGS);
 
@@ -50,6 +59,8 @@ export class Game {
     this.queue = new Int32Array(n);
     this.parent = new Int32Array(n);
     this.pathCache = new Map();
+    this.gScore = new Int32Array(n);
+    this.heap = new Heap(4096);
     this.alliances = new Map();   // pairKey -> { a, b, since, goldAt: {} }
     this.requests = [];           // pending { id, kind: 'ally'|'gold', from, to, tick }
     this.rails = new Map();       // player id -> railway edges [{ a, b, owner, path }]
@@ -57,6 +68,7 @@ export class Game {
     this.railPaths = new Map();
     this.railDirty = new Set();   // players whose network must be rebuilt
     this.computeLandmasses();
+    this.computeSeas();
 
     for (const hmn of cfg.humans || []) this.addPlayer(hmn.name, false, null);
     const nationList = map.nations.slice(0, Math.max(0, Math.min(cfg.nations ?? 40, map.nations.length)));
@@ -65,6 +77,23 @@ export class Game {
       this.spawnAt(p, nat.y * w + nat.x);
     }
   }
+
+  // Precompute terrain-only tables (sea landmarks) ahead of time (the client does it in
+  // a background worker), so the first long sea route of a game doesn't cause a hitch.
+  static prepareMap(map) {
+    const g = Object.create(Game.prototype);
+    const n = map.w * map.h;
+    g.w = map.w; g.h = map.h; g.n = n; g.terrain = map.terrain;
+    g.type = new Uint8Array(n);
+    for (let i = 0; i < n; i++) g.type[i] = map.terrain[i] & 3;
+    g.queue = new Int32Array(n);
+    g.computeSeas();
+    return g.seaLandmarks();
+  }
+  // landmarks prepared off the main thread (prep-worker.js). They depend only on the
+  // terrain, so they are identical to the ones a game would compute itself.
+  static hasLandmarks(map) { return LANDMARKS.has(map.terrain); }
+  static installLandmarks(map, L) { if (!LANDMARKS.has(map.terrain)) LANDMARKS.set(map.terrain, L); }
 
   // connected land regions (4-neighbour), used for railways
   computeLandmasses() {
@@ -84,6 +113,35 @@ export class Game {
       }
     }
   }
+
+  // connected bodies of water. Ships may cut a corner only where one of the two side
+  // tiles is water, so 8-direction sailing connects exactly the 4-connected regions.
+  computeSeas() {
+    const w = this.w, n = this.n, T = this.type, S = (this.seaId = new Int32Array(n)), Q = this.queue;
+    let id = 0, best = 0;
+    this.mainSea = 0; this.mainSeaStart = -1;
+    for (let i = 0; i < n; i++) {
+      if (T[i] || S[i]) continue;
+      id++;
+      let qh = 0, qt = 0;
+      S[i] = id; Q[qt++] = i;
+      while (qh < qt) {
+        const c = Q[qh++], x = c % w;
+        if (x > 0 && !T[c - 1] && !S[c - 1]) { S[c - 1] = id; Q[qt++] = c - 1; }
+        if (x < w - 1 && !T[c + 1] && !S[c + 1]) { S[c + 1] = id; Q[qt++] = c + 1; }
+        if (c >= w && !T[c - w] && !S[c - w]) { S[c - w] = id; Q[qt++] = c - w; }
+        if (c + w < n && !T[c + w] && !S[c + w]) { S[c + w] = id; Q[qt++] = c + w; }
+      }
+      if (qt > best) { best = qt; this.mainSea = id; this.mainSeaStart = i; }
+    }
+    this.portSeas = new Map(); // coastal tile -> sea ids it touches (terrain never changes)
+  }
+  seasOf(tile) {
+    let s = this.portSeas.get(tile);
+    if (!s) { s = [...new Set(this.waterNeighbors(tile).map((t) => this.seaId[t]))]; this.portSeas.set(tile, s); }
+    return s;
+  }
+  shareSea(a, b) { const A = this.seasOf(a), B = this.seasOf(b); return A.some((x) => B.includes(x)); }
 
   // ------------------------------------------------------------------ players
   addPlayer(name, isBot, diff) {
@@ -469,37 +527,75 @@ export class Game {
   }
 
   // ------------------------------------------------------------------ naval
-  // BFS over water starting at `startWater`, stopping when `goal(waterTile)` is true.
-  // Returns path array [goalTile ... startWater] or null.
-  waterSearch(starts, goal, maxNodes = 400000, eightDir = true) {
-    const w = this.w, h = this.h, T = this.type, M = this.mark, Q = this.queue, P = this.parent;
-    const st = ++this.stamp;
-    let qh = 0, qt = 0;
-    for (const s of starts) { if (T[s] || M[s] === st) continue; M[s] = st; P[s] = -1; Q[qt++] = s; }
-    while (qh < qt && qt < maxNodes) {
-      const c = Q[qh++];
-      if (goal(c)) {
-        const path = [];
-        for (let k = c; k !== -1; k = P[k]) path.push(k);
-        return path;
-      }
-      const x = c % w, y = (c / w) | 0;
-      for (let dy = -1; dy <= 1; dy++) {
-        const yy = y + dy;
-        if (yy < 0 || yy >= h) continue;
-        for (let dx = -1; dx <= 1; dx++) {
-          if (!dx && !dy) continue;
-          if (!eightDir && dx && dy) continue;
-          const xx = x + dx;
-          if (xx < 0 || xx >= w) continue;
-          const j = yy * w + xx;
-          if (T[j] || M[j] === st) continue;
-          if (dx && dy && T[y * w + xx] && T[yy * w + x]) continue; // no squeezing between diagonal land
-          M[j] = st; P[j] = c; Q[qt++] = j;
+  // Exact sailing distance (5 per straight step, 7 per diagonal) from one water tile to
+  // every water tile of its sea. Dial's bucket queue: integer weights, no heap needed.
+  seaDistances(src) {
+    const w = this.w, h = this.h, T = this.type, D = new Uint16Array(this.n).fill(FAR);
+    const B = [[src]];
+    D[src] = 0;
+    for (let d = 0; d < B.length; d++) {
+      const list = B[d];
+      if (!list) continue;
+      B[d] = null;
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (D[c] !== d) continue;
+        const x = c % w, y = (c / w) | 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= h) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const xx = x + dx;
+            if (xx < 0 || xx >= w) continue;
+            const j = yy * w + xx;
+            if (T[j]) continue;
+            const diag = dx && dy;
+            if (diag && T[y * w + xx] && T[yy * w + x]) continue;
+            const nd = d + (diag ? 7 : 5);
+            if (nd < D[j]) { D[j] = nd; (B[nd] || (B[nd] = [])).push(j); }
+          }
         }
       }
     }
-    return null;
+    return D;
+  }
+
+  // Landmarks for the A* heuristic on the world ocean: far-apart sea points with exact
+  // distance tables. |d(L, a) - d(L, b)| is a lower bound on the sailing distance a->b,
+  // so routes are steered around continents instead of flooding whole oceans.
+  seaLandmarks() {
+    const key = this.terrain;
+    let L = LANDMARKS.get(key);
+    if (L) return L;
+    L = [];
+    if (this.mainSeaStart >= 0) {
+      const n = this.n, S = this.seaId, main = this.mainSea;
+      let far = this.mainSeaStart, D0 = this.seaDistances(far), fd = -1;
+      for (let i = 0; i < n; i++) if (S[i] === main && D0[i] !== FAR && D0[i] > fd) { fd = D0[i]; far = i; }
+      const minD = new Uint16Array(n).fill(FAR);
+      for (let k = 0; k < SEA_LANDMARKS; k++) {
+        const D = this.seaDistances(far);
+        L.push(D);
+        let next = -1, nd = -1;
+        for (let i = 0; i < n; i++) {
+          if (S[i] !== main) continue;
+          if (D[i] < minD[i]) minD[i] = D[i];
+          if (minD[i] > nd) { nd = minD[i]; next = i; }
+        }
+        if (next < 0 || nd <= 0) break;
+        far = next;
+      }
+    }
+    LANDMARKS.set(key, L);
+    return L;
+  }
+
+  // A* sea route that finishes at once (battleships, invasions). See sea.js.
+  seaPath(starts, isGoal, gx, gy, maxNodes = 200000) {
+    const s = this.seaSync || (this.seaSync = new SeaSearch(this, true));
+    s.begin(starts, isGoal, gx, gy, maxNodes).run(Infinity);
+    return s.result;
   }
 
   waterNeighbors(t) {
@@ -546,13 +642,24 @@ export class Game {
     if (p.boats >= MAX_BOATS) return null;
     const shore = this.nearestShore(tile);
     if (shore < 0 || this.allied(p.id, this.owner[shore])) return null;
-    const pid = p.id, O = this.owner;
+    const pid = p.id, O = this.owner, w = this.w, h = this.h;
+    // our closest coast on the same water: none means no boat can get there, so stop
+    // here instead of flooding a whole ocean; otherwise aim the search at it
+    const seas = this.seasOf(shore), sx = shore % w, sy = (shore / w) | 0;
+    let home = -1, hd = Infinity;
+    for (const b of p.border) {
+      if (!this.coastal[b]) continue;
+      const dx = (b % w) - sx, dy = ((b / w) | 0) - sy, d = dx * dx + dy * dy;
+      if (d < hd && this.seasOf(b).some((x) => seas.includes(x))) { hd = d; home = b; }
+    }
+    if (home < 0) return null;
+    const aim = this.waterNeighbors(home).find((t) => seas.includes(this.seaId[t]));
     const goal = (c) => {
-      const w = this.w, x = c % w, y = (c / w) | 0;
-      return (x > 0 && O[c - 1] === pid) || (x < w - 1 && O[c + 1] === pid) || (y > 0 && O[c - w] === pid) || (y < this.h - 1 && O[c + w] === pid);
+      const x = c % w, y = (c / w) | 0;
+      return (x > 0 && O[c - 1] === pid) || (x < w - 1 && O[c + 1] === pid) || (y > 0 && O[c - w] === pid) || (y < h - 1 && O[c + w] === pid);
     };
-    const path = this.waterSearch(this.waterNeighbors(shore), goal);
-    return path ? { path, shore } : null;
+    const path = this.seaPath(this.waterNeighbors(shore), goal, aim % w, (aim / w) | 0);
+    return path ? { path: path.reverse(), shore } : null; // sail from our coast to theirs
   }
 
   landBoat(u) {
@@ -570,16 +677,49 @@ export class Game {
     this.addAttack(p, own, u.troops - cost, L);
   }
 
-  tradePath(a, b) {
-    const key = a * 1000003 + b;
-    let path = this.pathCache.get(key);
-    if (path !== undefined) return path;
-    const targets = new Set(this.waterNeighbors(b));
-    path = this.waterSearch(this.waterNeighbors(a), (c) => targets.has(c), 300000);
-    if (path) path.reverse();
-    if (this.pathCache.size > 300) this.pathCache.clear();
-    this.pathCache.set(key, path);
+  // Trade routes depend only on the (fixed) terrain, so caching them never changes
+  // results. Returns the route, null (no route) or undefined (still being searched:
+  // long routes are found a slice per tick by stepTradeJob, so they never cause a spike).
+  tradePath(a, b, job) {
+    const key = a * 1000003 + b, cache = this.pathCache;
+    let path = cache.get(key);
+    if (path !== undefined) { cache.delete(key); cache.set(key, path); return path; } // keep recently used
+    const back = cache.get(b * 1000003 + a);
+    if (back !== undefined) path = back && back.slice().reverse(); // same route, sailed the other way
+    else if (!this.shareSea(a, b)) path = null;
+    else {
+      if (this.tradeJob) return undefined; // one search at a time; this port tries again later
+      const targets = this.waterNeighbors(b), w = this.w, gt = targets[0];
+      const search = this.tradeSearch || (this.tradeSearch = new SeaSearch(this, false));
+      search.begin(this.waterNeighbors(a), (c) => targets.includes(c), gt % w, (gt / w) | 0);
+      this.tradeJob = { key, a, b, ...job };
+      return undefined;
+    }
+    this.cacheRoute(key, path);
     return path;
+  }
+  cacheRoute(key, path) {
+    const cache = this.pathCache;
+    if (cache.size >= 4000) cache.delete(cache.keys().next().value);
+    cache.set(key, path);
+  }
+  // advance the pending trade-route search by a fixed amount of work (not time, so all
+  // clients stay in step); when it is found, the ship that asked for it sets sail
+  stepTradeJob() {
+    const job = this.tradeJob;
+    if (!job || !this.tradeSearch.run(TRADE_SEARCH_BUDGET)) return;
+    this.tradeJob = null;
+    const found = this.tradeSearch.result, path = found && found.length > 1 ? Int32Array.from(found) : null;
+    this.cacheRoute(job.key, path);
+    if (path) this.sendTrade(job.a, job.b, path);
+  }
+  sendTrade(a, b, path) {
+    const from = this.structs.get(a), to = this.structs.get(b);
+    if (!from || !to || from.type !== 'port' || to.type !== 'port' || from.owner === to.owner) return;
+    let count = 0;
+    for (const u of this.units) if (u.type === 'trade') count++;
+    if (count >= MAX_TRADE_SHIPS) return;
+    this.units.push({ id: this.nextId++, type: 'trade', owner: from.owner, dest: to.owner, destTile: b, path, pi: 0 });
   }
 
   // ------------------------------------------------------------------ structures
@@ -938,8 +1078,8 @@ export class Game {
         const x = cx + Math.floor((this.rng.next() * 2 - 1) * R), y = cy + Math.floor((this.rng.next() * 2 - 1) * R);
         if (x < 0 || y < 0 || x >= w || y >= this.h) continue;
         const t = y * w + x;
-        if (this.type[t]) continue;
-        const path = this.waterSearch([t], (c) => c === u.tile, 25000);
+        if (this.type[t] || this.seaId[t] !== this.seaId[u.tile]) continue;
+        const path = this.seaPath([u.tile], (c) => c === t, x, y, 6000); // nearby: give up early if it is round a headland
         if (path) { u.path = path; u.pi = 0; break; }
       }
     }
@@ -947,10 +1087,10 @@ export class Game {
     const x = u.tile % w, y = (u.tile / w) | 0, r2 = BATTLESHIP.range * BATTLESHIP.range;
     let best = null, bd = Infinity;
     for (const v of this.units) {
-      if (v.dead || v.owner === u.owner || v.type === 'missile' || v.type === 'train' || this.allied(v.owner, u.owner)) continue;
+      if (v.dead || v.owner === u.owner || v.type === 'missile' || v.type === 'train') continue;
       const t = this.unitTile(v);
       const dx = (t % w) - x, dy = ((t / w) | 0) - y, d = dx * dx + dy * dy;
-      if (d <= r2 && d < bd) { bd = d; best = v; }
+      if (d <= r2 && d < bd && !this.allied(v.owner, u.owner)) { bd = d; best = v; } // range first: cheap
     }
     if (!best) return;
     u.cooldown = BATTLESHIP.cooldown;
@@ -968,14 +1108,15 @@ export class Game {
 
   moveShip(p, unitId, tile) {
     const u = this.units.find((v) => v.id === unitId && v.owner === p.id && v.type === 'battleship');
-    if (!u || !(tile >= 0 && tile < this.n) || this.type[tile]) return;
-    const path = this.waterSearch([tile], (c) => c === u.tile, 300000);
+    if (!u || !(tile >= 0 && tile < this.n) || this.type[tile] || this.seaId[tile] !== this.seaId[u.tile]) return;
+    const w = this.w, path = this.seaPath([u.tile], (c) => c === tile, tile % w, (tile / w) | 0);
     if (!path) return;
     u.center = tile; u.path = path; u.pi = 0;
   }
 
   stepStructures() {
     if (this.railDirty.size) this.rebuildRails();
+    this.stepTradeJob();
     let tradeCount = 0, trainCount = null;
     for (const u of this.units) if (u.type === 'trade') tradeCount++;
     let allPorts = null;
@@ -992,13 +1133,13 @@ export class Game {
       s.timer += s.level;
       if (s.timer < TRADE_INTERVAL) continue;
       s.timer = 0;
-      if (tradeCount >= 90) continue;
+      if (tradeCount >= MAX_TRADE_SHIPS) continue;
       if (!allPorts) allPorts = [...this.structs.values()].filter((x) => x.type === 'port');
-      const others = allPorts.filter((x) => x.owner !== s.owner);
+      const others = allPorts.filter((x) => x.owner !== s.owner && this.shareSea(s.tile, x.tile));
       if (!others.length) continue;
       const dst = others[this.rng.int(others.length)];
       const path = this.tradePath(s.tile, dst.tile);
-      if (!path || path.length < 2) continue;
+      if (!path || path.length < 2) continue; // no route, or it is still being searched
       this.units.push({ id: this.nextId++, type: 'trade', owner: s.owner, dest: dst.owner, destTile: dst.tile, path, pi: 0 });
       tradeCount++;
     }

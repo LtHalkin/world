@@ -107,12 +107,16 @@ export function buildMapArt(map) {
   }
   lx.putImageData(li, 0, 0);
 
-  // half-size, high-quality copy of the land for zoomed-out views
+  // half-size, high-quality copy of the land for zoomed-out views,
   const ls = document.createElement('canvas');
   ls.width = Math.round(W / 2); ls.height = Math.round(H / 2);
   const lsx = ls.getContext('2d');
   lsx.imageSmoothingQuality = 'high';
   lsx.drawImage(lc, 0, 0, ls.width, ls.height);
+  // ...with the ocean already underneath, so a zoomed-out frame is one image draw
+  lsx.globalCompositeOperation = 'destination-over';
+  lsx.drawImage(wc, 0, 0, ls.width, ls.height);
+  lsx.globalCompositeOperation = 'source-over';
 
   // ---- minimap composite
   const mini = document.createElement('canvas');
@@ -122,7 +126,7 @@ export function buildMapArt(map) {
   mx.imageSmoothingQuality = 'high';
   mx.drawImage(lc, 0, 0, w, h);
 
-  return { water: wc, land: lc, landSmall: ls, landMask: mask, mini, scale: S };
+  return { water: wc, land: lc, baseSmall: ls, landMask: mask, mini, scale: S };
 }
 
 // tileable caustic-like shimmer for animated water

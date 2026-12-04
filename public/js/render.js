@@ -3,6 +3,8 @@ import { drawBadge, drawGlyph } from './icons.js';
 import { buildMapArt, buildShimmer } from './mapart.js';
 import { TICK_MS, NUKES, SAM_RELOAD, SILO_RELOAD, DEFENSE_RADIUS, BOAT_SPEED, BATTLESHIP, TRAIN_SPEED } from './engine/constants.js';
 
+const BADGE_STEPS = [5, 6, 7.5, 9.5, 12, 15]; // badge sprite sizes (radius, CSS px)
+
 function hsl(h, s, l) {
   s /= 100; l /= 100;
   const k = (n) => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
@@ -144,12 +146,20 @@ export class Renderer {
     this.labels = new Map();
     this.labelTick = -999;
     this.lastTickAt = performance.now();
+    this.sprites = new Map();   // pre-drawn building badges
+    this.lsprite = new Map();   // pre-drawn nation labels, per nation
+    this.dprCap = 2;
     this.resize();
     window.addEventListener('resize', () => this.resize());
+    // sprites drawn before the web font arrived used a fallback font: redraw them
+    document.fonts?.addEventListener?.('loadingdone', () => this.clearSprites());
   }
 
+  clearSprites() { this.sprites.clear(); this.lsprite.clear(); }
+
   resize() {
-    this.dpr = Math.min(2, window.devicePixelRatio || 1);
+    this.dpr = Math.min(this.dprCap, window.devicePixelRatio || 1);
+    this.clearSprites();
     this.vw = window.innerWidth; this.vh = window.innerHeight;
     this.canvas.width = Math.round(this.vw * this.dpr);
     this.canvas.height = Math.round(this.vh * this.dpr);
@@ -174,7 +184,8 @@ export class Renderer {
     const HW = (this.HW = w * S), HH = (this.HH = h * S);
     this.colors = assignColors(game, me);
     this.colorSpawn = game.players.map((p) => (p ? p.spawnTile : -1));
-    this.fill = []; this.band = []; this.border = [];
+    this.fill = []; this.band = []; this.border = []; this.badgeFill = [];
+    this.clearSprites();
     for (let i = 0; i < this.colors.length; i++) this.packColor(i);
     if (!this.terrCanvas || this.terrCanvas.width !== HW) {
       const tc = document.createElement('canvas');
@@ -205,7 +216,78 @@ export class Renderer {
     this.labels.clear();
     this.lsmooth = new Map();
     this.labelTick = -999;
+    this.labelAt = 0;
     this.selected = null;
+  }
+
+  // ---------------------------------------------------------------- sprites
+  // A building badge is ~15 vector operations (shadow, gradient, ring, glyph). Each one
+  // is pre-drawn once per type, colour, ring and size step and then drawn as a bitmap.
+  sprite(key, ext, paint) {
+    let s = this.sprites.get(key);
+    if (!s) {
+      if (this.sprites.size > 1500) this.sprites.clear();
+      const d = this.dpr, px = Math.ceil(2 * ext * d) + 2, c = document.createElement('canvas');
+      c.width = c.height = px;
+      const x = c.getContext('2d');
+      x.setTransform(d, 0, 0, d, px / 2, px / 2); // origin at the centre, in CSS pixels
+      paint(x);
+      s = { c, size: px / d };
+      this.sprites.set(key, s);
+    }
+    return s;
+  }
+  drawBadgeAt(ctx, type, fill, ring, sx, sy, r) {
+    const r0 = BADGE_STEPS.find((v) => v >= r - 0.01) || r;
+    const ringCol = ring === 1 ? 'rgba(255,236,200,0.95)' : ring === 2 ? 'rgba(143,208,255,0.95)' : undefined;
+    const s = this.sprite(`b|${type}|${fill}|${ring}|${r0}`, r0 * 1.25, (x) => drawBadge(x, type, 0, 0, r0, fill, ringCol));
+    const S = (s.size * r) / r0;
+    ctx.drawImage(s.c, sx - S / 2, sy - S / 2, S, S);
+  }
+  drawLevelPip(ctx, level, bx, by, br) {
+    const b0 = Math.ceil(br);
+    const s = this.sprite(`l|${level}|${b0}`, b0 + 1.5, (x) => {
+      x.beginPath(); x.arc(0, 0, b0, 0, Math.PI * 2);
+      x.fillStyle = '#f5a524'; x.fill();
+      x.lineWidth = 1.2; x.strokeStyle = 'rgba(20,14,4,0.9)'; x.stroke();
+      x.fillStyle = '#1b1203'; x.font = `800 ${Math.round(b0 * 1.25)}px Rubik, sans-serif`;
+      x.textAlign = 'center'; x.textBaseline = 'middle';
+      x.fillText(String(level), 0, 0.5);
+    });
+    const S = (s.size * br) / b0;
+    ctx.drawImage(s.c, bx - S / 2, by - S / 2, S, S);
+  }
+  // outlined text (strokeText is one of the slowest canvas calls), redrawn only when
+  // the text, font or colour changes
+  textSprite(slot, text, font, px, lw, stroke, fill) {
+    const key = text + '|' + font + '|' + fill;
+    if (slot.key === key) return slot;
+    const d = this.dpr, m = this.measureCtx || (this.measureCtx = document.createElement('canvas').getContext('2d'));
+    m.font = font;
+    const w = Math.ceil((m.measureText(text).width + lw * 2 + 4) * d), h = Math.ceil((px * 1.3 + lw * 2 + 2) * d);
+    const c = slot.c || (slot.c = document.createElement('canvas'));
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    const x = c.getContext('2d');
+    x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, w, h);
+    x.setTransform(d, 0, 0, d, 0, 0);
+    x.font = font; x.textAlign = 'center'; x.textBaseline = 'middle'; x.lineJoin = 'round';
+    x.lineWidth = lw; x.strokeStyle = stroke; x.strokeText(text, w / d / 2, h / d / 2);
+    x.fillStyle = fill; x.fillText(text, w / d / 2, h / d / 2);
+    slot.key = key; slot.w = w / d; slot.h = h / d;
+    return slot;
+  }
+
+  // If drawing alone keeps using most of the frame budget, render fewer pixels
+  // (2x -> 1.5x -> 1x device pixels). Text and icons stay sharp-ish; motion stays smooth.
+  adaptResolution(work) {
+    if (this.dpr <= 1 || document.hidden) return;
+    const F = this.workTimes || (this.workTimes = []);
+    F.push(work);
+    if (F.length < 120) return;
+    F.sort((a, b) => a - b);
+    const med = F[60];
+    F.length = 0;
+    if (med > 11) { this.dprCap = Math.max(1, this.dpr - 0.5); this.resize(); }
   }
 
   pack(c, a) { return ((a << 24) | (c[2] << 16) | (c[1] << 8) | c[0]) >>> 0; }
@@ -217,6 +299,7 @@ export class Renderer {
     this.fill[i] = this.pack(c, me ? 200 : 188);
     this.band[i] = this.pack(mix([255, 255, 255], 0.18), me ? 232 : 224);
     this.border[i] = this.pack(me ? [255, 236, 200] : mix([18, 20, 34], 0.42), 255);
+    this.badgeFill[i] = css(shade(c, 0.55));
   }
 
   // in multiplayer, other humans pick their spawn during the game: colour them
@@ -374,11 +457,34 @@ export class Renderer {
     }
   }
 
-  // painted terrain: ocean, animated shimmer, land
+  // The terrain never changes, so it is composed into a screen-sized layer only when
+  // the camera moves (or, close up, ~8 times a second for the water shimmer) and
+  // copied 1:1 otherwise: one cheap blit instead of re-scaling two big images.
   drawTerrain(ctx, ox, oy, z, now) {
+    const tc = this.terrainLayer || (this.terrainLayer = document.createElement('canvas'));
+    const pw = this.canvas.width, ph = this.canvas.height, key = `${ox}|${oy}|${z}|${pw}|${ph}`;
+    if (key !== this.terrainKey || (z > 2.4 && now - this.terrainAt > 120)) {
+      if (tc.width !== pw || tc.height !== ph) { tc.width = pw; tc.height = ph; }
+      const c = tc.getContext('2d');
+      c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      c.fillStyle = '#163f6b';
+      c.fillRect(0, 0, this.vw, this.vh);
+      this.paintTerrain(c, ox, oy, z, now);
+      this.terrainKey = key; this.terrainAt = now;
+    }
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(tc, 0, 0);
+    ctx.restore();
+  }
+
+  // painted terrain: ocean, animated shimmer, land
+  paintTerrain(ctx, ox, oy, z, now) {
     const W = this.map.w * z, H = this.map.h * z;
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'low';
+    // zoomed out: a pre-filtered half-size copy of land and sea in one draw
+    if (z < 1.6) { ctx.drawImage(this.art.baseSmall, ox, oy, W, H); return; }
     ctx.drawImage(this.art.water, ox, oy, W, H);
     if (z > 2.4) {
       if (!this.shimmerPat) this.shimmerPat = ctx.createPattern(this.shimmer, 'repeat');
@@ -391,8 +497,7 @@ export class Renderer {
       ctx.fillRect(0, 0, this.vw, this.vh);
       ctx.restore();
     }
-    // zoomed out: use a pre-filtered half-size copy instead of shrinking the 3x art every frame
-    ctx.drawImage(z < 1.6 ? this.art.landSmall : this.art.land, ox, oy, W, H);
+    ctx.drawImage(this.art.land, ox, oy, W, H);
   }
 
 
@@ -475,8 +580,10 @@ export class Renderer {
     // Place each name at the point of its territory furthest from any border
     // (two-pass distance transform), sized to fit inside the territory.
     const g = this.game;
-    if (g.tick - this.labelTick < 8 && this.labels.size) return;
-    this.labelTick = g.tick;
+    // every 8 ticks, and at most every 0.7s so fast-forward doesn't multiply the cost
+    const now = performance.now();
+    if ((g.tick - this.labelTick < 8 || now - this.labelAt < 700) && this.labels.size) return;
+    this.labelTick = g.tick; this.labelAt = now;
     const w = g.w, h = g.h, n = g.n, O = g.owner;
     const D = this.ldist || (this.ldist = new Uint16Array(n));
     for (let y = 0; y < h; y++) {
@@ -517,9 +624,8 @@ export class Renderer {
     this.updateCamera(frameDt);
     this.lastDraw = now;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.fillStyle = '#163f6b';
-    ctx.fillRect(0, 0, this.vw, this.vh);
-    if (!this.map) return;
+    ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+    if (!this.map) { ctx.fillStyle = '#163f6b'; ctx.fillRect(0, 0, this.vw, this.vh); return; }
     const z = this.cam.z;
     const [ox, oy] = this.toScreen(0, 0);
     this.drawTerrain(ctx, ox, oy, z, now);
@@ -544,12 +650,12 @@ export class Renderer {
 
     // structures
     const r = Math.max(5, Math.min(15, z * 2.4));
+    const cx = this.cam.x, cy = this.cam.y, hw = this.vw / 2, hh = this.vh / 2;
     for (const s of g.structs.values()) {
-      const [sx, sy] = this.toScreen((s.tile % w) + 0.5, Math.floor(s.tile / w) + 0.5);
+      const sx = ((s.tile % w) + 0.5 - cx) * z + hw, sy = (((s.tile / w) | 0) + 0.5 - cy) * z + hh;
       if (!this.visible(sx, sy)) continue;
-      const col = this.colors[s.owner];
-      const ally = this.allies && this.allies.has(s.owner);
-      drawBadge(ctx, s.type, sx, sy, r, css(shade(col, 0.55)), s.owner === this.me ? 'rgba(255,236,200,0.95)' : ally ? 'rgba(143,208,255,0.95)' : undefined);
+      const ring = s.owner === this.me ? 1 : this.allies && this.allies.has(s.owner) ? 2 : 0;
+      this.drawBadgeAt(ctx, s.type, this.badgeFill[s.owner], ring, sx, sy, r);
       if (s.cooldown > 0 && (s.type === 'silo' || s.type === 'sam')) {
         // amber while it still has shots in this window, red once they are spent
         const spent = !(s.type === 'sam' ? g.samShotsLeft(s) : g.siloShotsLeft(s));
@@ -558,15 +664,7 @@ export class Renderer {
         ctx.arc(sx, sy, r + 2, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, s.cooldown / Math.max(1, full)));
         ctx.stroke();
       }
-      if (s.level > 1 && r >= 6.5) {
-        const br = Math.max(5, r * 0.5), bx = sx + r * 0.78, by = sy - r * 0.78;
-        ctx.beginPath(); ctx.arc(bx, by, br, 0, Math.PI * 2);
-        ctx.fillStyle = '#f5a524'; ctx.fill();
-        ctx.lineWidth = 1.2; ctx.strokeStyle = 'rgba(20,14,4,0.9)'; ctx.stroke();
-        ctx.fillStyle = '#1b1203'; ctx.font = `800 ${Math.round(br * 1.25)}px Rubik, sans-serif`;
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(String(s.level), bx, by + 0.5);
-      }
+      if (s.level > 1 && r >= 6.5) this.drawLevelPip(ctx, s.level, sx + r * 0.78, sy - r * 0.78, Math.max(5, r * 0.5));
     }
 
     // units
@@ -583,9 +681,7 @@ export class Renderer {
       else { m.x += (L.x - m.x) * kf; m.y += (L.y - m.y) * kf; m.r += (L.r - m.r) * kf; }
     }
     for (const id of S.keys()) if (!this.labels.has(id)) S.delete(id);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.lineJoin = 'round';
+    const LS = this.lsprite, dpr = this.dpr, snap = (v) => Math.round(v * dpr) / dpr;
     for (const id of this.labels.keys()) {
       const L = S.get(id);
       const p = g.players[id];
@@ -598,23 +694,24 @@ export class Renderer {
       const ally = this.allies && this.allies.has(id), mine = id === this.me;
       const label = ally ? '\u2726 ' + p.name : p.name;
       const ny = sy - size * 0.38, ty = sy + size * 0.52;
-      ctx.font = `700 ${size}px Rubik, system-ui, sans-serif`;
-      ctx.lineWidth = Math.max(2.2, size * 0.2);
-      ctx.strokeStyle = 'rgba(8,14,26,0.62)';
-      ctx.strokeText(label, sx, ny);
-      ctx.fillStyle = ally ? '#b4e1ff' : mine ? '#fff6e6' : '#ffffff';
-      ctx.fillText(label, sx, ny);
-      const ts = size * 0.66;
-      ctx.font = `600 ${ts}px Rubik, system-ui, sans-serif`;
-      ctx.lineWidth = Math.max(2, ts * 0.22);
-      ctx.strokeStyle = 'rgba(8,14,26,0.55)';
-      ctx.strokeText(fmt(p.troops), sx, ty);
-      ctx.fillStyle = mine ? '#ffd27a' : 'rgba(240,244,250,0.92)';
-      ctx.fillText(fmt(p.troops), sx, ty);
+      // drawn from sprites (sizes stepped by half a pixel) placed on whole device
+      // pixels: crisp, and the text is only re-rendered when it or its size changes
+      const sq = Math.round(size * 2) / 2;
+      let slot = LS.get(id);
+      if (!slot) LS.set(id, (slot = { name: {}, troops: {} }));
+      const N = this.textSprite(slot.name, label, `700 ${sq}px Rubik, system-ui, sans-serif`, sq, Math.max(2.2, sq * 0.2), 'rgba(8,14,26,0.62)', ally ? '#b4e1ff' : mine ? '#fff6e6' : '#ffffff');
+      ctx.drawImage(N.c, snap(sx - N.w / 2), snap(ny - N.h / 2), N.w, N.h);
+      const tq = Math.round(sq * 0.66 * 2) / 2;
+      // troop counts can change every tick at 4x: refresh the text at most ~7 times a second
+      if (slot.tt === undefined || now - slot.ttAt > 140) { slot.tt = fmt(p.troops); slot.ttAt = now; }
+      const Tt = this.textSprite(slot.troops, slot.tt, `600 ${tq}px Rubik, system-ui, sans-serif`, tq, Math.max(2, tq * 0.22), 'rgba(8,14,26,0.55)', mine ? '#ffd27a' : 'rgba(240,244,250,0.92)');
+      ctx.drawImage(Tt.c, snap(sx - Tt.w / 2), snap(ty - Tt.h / 2), Tt.w, Tt.h);
     }
+    for (const id of LS.keys()) if (!this.labels.has(id)) LS.delete(id);
     ctx.globalAlpha = 1;
 
     this.drawFx(now);
+    this.adaptResolution(performance.now() - now);
   }
 
   // position along a tile path at a fractional index
