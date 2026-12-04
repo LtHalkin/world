@@ -112,6 +112,7 @@ export class Renderer {
     this.dirty = true;
     this.fx = [];
     this.labels.clear();
+    this.lsmooth = new Map();
     this.labelTick = -999;
     this.selected = null;
   }
@@ -264,7 +265,7 @@ export class Renderer {
     // Place each name at the point of its territory furthest from any border
     // (two-pass distance transform), sized to fit inside the territory.
     const g = this.game;
-    if (g.tick - this.labelTick < 10 && this.labels.size) return;
+    if (g.tick - this.labelTick < 8 && this.labels.size) return;
     this.labelTick = g.tick;
     const w = g.w, h = g.h, n = g.n, O = g.owner;
     const D = this.ldist || (this.ldist = new Uint16Array(n));
@@ -302,7 +303,8 @@ export class Renderer {
   // ---------------------------------------------------------------- frame
   draw(ui) {
     const ctx = this.ctx, g = this.game, now = performance.now();
-    this.updateCamera(Math.min(100, now - (this.lastDraw || now)));
+    const frameDt = Math.min(100, now - (this.lastDraw || now));
+    this.updateCamera(frameDt);
     this.lastDraw = now;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.fillStyle = '#1c4a72';
@@ -362,10 +364,20 @@ export class Renderer {
 
     // labels
     this.updateLabels();
+    // names glide to their new spot instead of jumping when territory changes
+    const S = this.lsmooth || (this.lsmooth = new Map());
+    const kf = 1 - Math.exp(-frameDt / 1000 * 3.2);
+    for (const [id, L] of this.labels) {
+      let m = S.get(id);
+      if (!m || Math.abs(m.x - L.x) + Math.abs(m.y - L.y) > 80) { m = { x: L.x, y: L.y, r: L.r }; S.set(id, m); }
+      else { m.x += (L.x - m.x) * kf; m.y += (L.y - m.y) * kf; m.r += (L.r - m.r) * kf; }
+    }
+    for (const id of S.keys()) if (!this.labels.has(id)) S.delete(id);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
-    for (const [id, L] of this.labels) {
+    for (const id of this.labels.keys()) {
+      const L = S.get(id);
       const p = g.players[id];
       const rpx = L.r * z;
       const size = Math.min(48, rpx * 0.9, (rpx * 2.4) / (p.name.length * 0.55 + 0.6));

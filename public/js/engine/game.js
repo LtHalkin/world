@@ -344,7 +344,7 @@ export class Game {
       this.checkHostility(p, tid);
       const troops = Math.floor(p.troops * ratio);
       p.troops -= troops;
-      this.addAttack(p, tid, troops);
+      this.addAttack(p, tid, troops, tile);
     } else {
       const plan = this.planBoat(p, tile);
       if (!plan) return;
@@ -353,7 +353,11 @@ export class Game {
     }
   }
 
-  addAttack(p, tid, troops) {
+  // Expansion is a wave: every frontier tile gets an arrival time (heap key) and each tick
+  // the wave clock advances by a fixed amount, so fronts move at a steady speed. Tiles
+  // with more friendly neighbours are cheaper (fills corners -> round, hole-free fronts),
+  // and the border nearest the clicked tile starts first, so the push leans that way.
+  addAttack(p, tid, troops, focus = -1) {
     // attacks in opposite directions cancel each other out first
     for (const a of this.attacks) {
       if (a.attacker === tid && a.target === p.id && !a.dead) {
@@ -365,21 +369,42 @@ export class Game {
     if (tid) { const tp = this.players[tid]; tp.lastAttacker = p.id; }
     if (troops < 1) return;
     let a = this.attacks.find((x) => x.attacker === p.id && x.target === tid && !x.dead);
-    if (a) { a.troops += troops; this.seedAttack(a, p); return; }
-    a = { id: this.nextId++, attacker: p.id, target: tid, troops, heap: new Heap(256), dead: false };
+    if (a) { a.troops += troops; a.focus = focus; this.seedAttack(a, p); return; }
+    a = { id: this.nextId++, attacker: p.id, target: tid, troops, heap: new Heap(256), dead: false, time: 0, focus };
     this.attacks.push(a);
     this.seedAttack(a, p);
   }
 
+  // wave delay for entering tile j: terrain, minus a discount for each friendly neighbour
+  // (sx, sy) is the step direction; steps heading toward the focus tile are faster
+  stepCost(j, pid, sx, sy, focus) {
+    const w = this.w, x = j % w, O = this.owner;
+    const c = (x > 0 && O[j - 1] === pid ? 1 : 0) + (x < w - 1 && O[j + 1] === pid ? 1 : 0) + (j >= w && O[j - w] === pid ? 1 : 0) + (j + w < this.n && O[j + w] === pid ? 1 : 0);
+    let k = TERRAIN_COST[this.type[j]] * (c >= 3 ? 0.25 : c === 2 ? 0.55 : 1);
+    if (focus >= 0) {
+      const dx = (focus % w) - x, dy = ((focus / w) | 0) - ((j / w) | 0), d = Math.sqrt(dx * dx + dy * dy);
+      if (d > 2) k *= 1 - 0.32 * ((sx * dx + sy * dy) / d);
+    }
+    return k + this.rng.next() * 0.35;
+  }
+
   seedAttack(a, p) {
     const w = this.w, h = this.h, O = this.owner, T = this.type, tid = a.target;
-    const base = a.heap.size ? a.heap.peekKey() : 0;
+    const base = a.time, f = a.focus, fx = f % w, fy = (f / w) | 0;
+    const push = (j) => {
+      let k = base + this.rng.next() * 0.35;
+      if (f >= 0) {
+        const dx = (j % w) - fx, dy = ((j / w) | 0) - fy;
+        k += Math.min(18, Math.sqrt(dx * dx + dy * dy) * 0.09);
+      }
+      a.heap.push(k, j);
+    };
     for (const t of p.border) {
       const x = t % w, y = (t / w) | 0;
-      if (x > 0 && O[t - 1] === tid && T[t - 1]) a.heap.push(base + this.rng.next() * 2, t - 1);
-      if (x < w - 1 && O[t + 1] === tid && T[t + 1]) a.heap.push(base + this.rng.next() * 2, t + 1);
-      if (y > 0 && O[t - w] === tid && T[t - w]) a.heap.push(base + this.rng.next() * 2, t - w);
-      if (y < h - 1 && O[t + w] === tid && T[t + w]) a.heap.push(base + this.rng.next() * 2, t + w);
+      if (x > 0 && O[t - 1] === tid && T[t - 1]) push(t - 1);
+      if (x < w - 1 && O[t + 1] === tid && T[t + 1]) push(t + 1);
+      if (y > 0 && O[t - w] === tid && T[t - w]) push(t - w);
+      if (y < h - 1 && O[t + w] === tid && T[t + w]) push(t + w);
     }
   }
 
@@ -392,11 +417,14 @@ export class Game {
       a.dead = true;
       return;
     }
-    const w = this.w, h = this.h, O = this.owner, T = this.type, tid = a.target;
-    let budget = 1 + Math.floor(a.heap.size / 5);
-    if (budget > 320) budget = 320;
+    const w = this.w, h = this.h, O = this.owner, T = this.type, tid = a.target, pid = p.id;
+    const speed = tid ? 0.5 : 0.6;       // wave layers per tick
+    a.time += speed;
+    if (a.heap.size && a.heap.peekKey() > a.time) a.time = a.heap.peekKey(); // skip idle gaps
+    let budget = 500;
     while (budget > 0 && a.heap.size > 0) {
       const pri = a.heap.peekKey();
+      if (pri > a.time) break;
       const t = a.heap.pop();
       if (O[t] !== tid || !T[t] || !this.adjacentTo(t, p.id)) continue;
       const cost = this.tileCost(t, tgt);
@@ -409,12 +437,14 @@ export class Game {
       this.conquer(t, p.id);
       budget--;
       const x = t % w, y = (t / w) | 0;
-      if (x > 0 && O[t - 1] === tid && T[t - 1]) a.heap.push(pri + TERRAIN_COST[T[t - 1]] + this.rng.next() * 2, t - 1);
-      if (x < w - 1 && O[t + 1] === tid && T[t + 1]) a.heap.push(pri + TERRAIN_COST[T[t + 1]] + this.rng.next() * 2, t + 1);
-      if (y > 0 && O[t - w] === tid && T[t - w]) a.heap.push(pri + TERRAIN_COST[T[t - w]] + this.rng.next() * 2, t - w);
-      if (y < h - 1 && O[t + w] === tid && T[t + w]) a.heap.push(pri + TERRAIN_COST[T[t + w]] + this.rng.next() * 2, t + w);
+      const f = a.focus;
+      if (x > 0 && O[t - 1] === tid && T[t - 1]) a.heap.push(pri + this.stepCost(t - 1, pid, -1, 0, f), t - 1);
+      if (x < w - 1 && O[t + 1] === tid && T[t + 1]) a.heap.push(pri + this.stepCost(t + 1, pid, 1, 0, f), t + 1);
+      if (y > 0 && O[t - w] === tid && T[t - w]) a.heap.push(pri + this.stepCost(t - w, pid, 0, -1, f), t - w);
+      if (y < h - 1 && O[t + w] === tid && T[t + w]) a.heap.push(pri + this.stepCost(t + w, pid, 0, 1, f), t + w);
       if (tgt && !tgt.alive) break;
     }
+    if (budget === 0 && a.heap.size) a.time = Math.min(a.time, a.heap.peekKey()); // huge front: don't build a backlog
     if (a.troops < 1 || a.heap.size === 0 || (tgt && !tgt.alive)) {
       p.troops += a.troops;
       a.troops = 0;
@@ -521,7 +551,7 @@ export class Game {
     if (tgt) tgt.troops = Math.max(0, tgt.troops - tgt.troops / Math.max(1, tgt.tiles));
     this.conquer(L, p.id);
     if (tgt && !tgt.alive) { p.troops += u.troops - cost; return; }
-    this.addAttack(p, own, u.troops - cost);
+    this.addAttack(p, own, u.troops - cost, L);
   }
 
   tradePath(a, b) {
