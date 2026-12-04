@@ -70,18 +70,32 @@ function serveAsset(req, url) {
 
 // Tracks the public lobby currently accepting players.
 export class Matchmaker extends DurableObject {
-  constructor(ctx, env) { super(ctx, env); this.code = null; }
   async current() {
-    if (!this.code) this.code = 'P' + Date.now().toString().slice(-10) + Math.floor(Math.random() * 10);
-    return this.code;
+    let code = await this.ctx.storage.get('code');
+    if (!code) {
+      code = 'P' + Date.now().toString().slice(-10) + Math.floor(Math.random() * 10);
+      await this.ctx.storage.put('code', code);
+    }
+    return code;
   }
-  async closed(code) { if (this.code === code) this.code = null; }
+  async closed(code) {
+    if ((await this.ctx.storage.get('code')) === code) await this.ctx.storage.delete('code');
+  }
 }
 
 export class GameRoom extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.reset();
+  }
+
+  // Drop connections that went silent (closed tabs whose close event never arrived).
+  sweep() {
+    const now = Date.now();
+    for (const c of [...this.conns]) {
+      if (now - c.seen > 20000) { try { c.ws.close(4001, 'timeout'); } catch {} this.onClose(c); }
+    }
+    if (!this.conns.size) { clearInterval(this.sweeper); this.sweeper = null; }
   }
 
   reset() {
@@ -101,6 +115,7 @@ export class GameRoom extends DurableObject {
     this.log = []; // [turn, intents]
     this.pending = [];
     this.idleSince = 0;
+    this.conns = this.conns || new Set();
   }
 
   async fetch(req) {
@@ -114,7 +129,9 @@ export class GameRoom extends DurableObject {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     server.accept();
-    const conn = { ws: server, player: null, rate: 0, rateAt: 0 };
+    const conn = { ws: server, player: null, rate: 0, rateAt: 0, seen: Date.now(), chatAt: 0 };
+    this.conns.add(conn);
+    if (!this.sweeper) this.sweeper = setInterval(() => this.sweep(), 5000);
     server.addEventListener('message', (e) => this.onMessage(conn, e.data));
     const close = () => this.onClose(conn);
     server.addEventListener('close', close);
@@ -175,11 +192,20 @@ export class GameRoom extends DurableObject {
     let m;
     try { m = JSON.parse(data); } catch { return; }
     if (!m || typeof m !== 'object') return;
+    conn.seen = Date.now();
     if (m.t === 'hello') return this.onHello(conn, m);
     if (m.t === 'ping') return this.send(conn.ws, { t: 'pong', c: m.c });
     const p = conn.player;
     if (!p) return;
     const idx = this.players.indexOf(p);
+    if (m.t === 'chat') {
+      const now = Date.now();
+      if (now - conn.chatAt < 700) return;
+      conn.chatAt = now;
+      const text = String(m.text || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 140);
+      if (!text) return;
+      return this.broadcast({ t: 'chat', from: p.name, pid: idx + 1, text, at: now });
+    }
     if (m.t === 'settings' && this.phase === 'lobby' && !this.isPublic && idx === this.hostIndex()) {
       const s = m.settings || {};
       if ([10, 20, 30, 40, 50, 60, 80, 100, 140].includes(s.nations)) this.settings.nations = s.nations;
@@ -228,6 +254,8 @@ export class GameRoom extends DurableObject {
   }
 
   onClose(conn) {
+    if (!this.conns.has(conn)) return;
+    this.conns.delete(conn);
     this.spectators.delete(conn);
     const p = conn.player;
     if (p && p.ws === conn.ws) {

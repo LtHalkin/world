@@ -18,7 +18,7 @@ export const DIFFICULTY = {
 // Buildings. cost(n) where n = how many of that type the player already owns.
 export const BUILDINGS = {
   city:     { name: 'City',          key: '1', base: 125000, max: 1000000, desc: '+250K max troops' },
-  factory:  { name: 'Factory',       key: '2', base: 125000, max: 1000000, desc: '+2K gold/s' },
+  factory:  { name: 'Factory',       key: '2', base: 125000, max: 1000000, desc: '+2K gold/s · railway links nearby cities & ports' },
   port:     { name: 'Port',          key: '3', base: 125000, max: 1000000, desc: 'Trade ships & battleships. Coast only' },
   defense:  { name: 'Defense Tower', key: '4', base: 50000,  max: 250000,  desc: 'Triples defence nearby' },
   sam:      { name: 'Air Defense',   key: '5', base: 1500000, max: 3000000, desc: 'Shoots down missiles' },
@@ -61,6 +61,28 @@ export const REINFORCE_COST = 100000;
 export const REINFORCE_SHARE = 0.2;
 export const REINFORCE_COOLDOWN = 300;   // ticks
 export const REINFORCE_CAP = 1.25;       // troops can exceed max by up to 25% this way
+
+// Building upgrades: each level costs the same as another building of that type
+export const MAX_LEVEL = 10;
+
+// Alliances
+export const ALLY_REQUEST_TICKS = 200;    // a request expires after 20s
+export const GOLD_REQUEST_SHARE = 0.1;    // allies can ask for 10% of each other's gold
+export const GOLD_REQUEST_COOLDOWN = 600; // once per 60s per ally
+export const BETRAYAL_TICKS = 300;        // attacking within 30s of breaking an alliance...
+export const BETRAYAL_LOSS = 0.5;         // ...hands 50% of your troops to the victim
+
+// Railways: a factory links every city, port and factory of yours within RAIL_RADIUS
+// on the same landmass. Factories chain together, so one network can span a continent.
+// Each factory sends a train every TRAIN_INTERVAL ticks; on arrival it pays
+// TRAIN_GOLD + TRAIN_GOLD_LEVEL per factory upgrade.
+export const RAIL_RADIUS = 40;
+export const RAIL_RADIUS_LEVEL = 3;      // extra reach per factory level
+export const TRAIN_INTERVAL = 150;       // 15s
+export const TRAIN_SPEED = 1.2;          // tiles per tick
+export const TRAIN_GOLD = 20000;
+export const TRAIN_GOLD_LEVEL = 10000;
+export const MAX_TRAINS = 24;            // per player
 
 export const SPAWN_RADIUS = 4;
 export const START_TROOPS = 15000;

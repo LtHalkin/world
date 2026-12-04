@@ -1,6 +1,6 @@
 // Canvas renderer: terrain, territories, buildings, units, labels, effects.
 import { drawBadge, drawGlyph } from './icons.js';
-import { TICK_MS, NUKES, SAM_RADIUS, DEFENSE_RADIUS, BOAT_SPEED, BATTLESHIP } from './engine/constants.js';
+import { TICK_MS, NUKES, SAM_RADIUS, DEFENSE_RADIUS, BOAT_SPEED, BATTLESHIP, TRAIN_SPEED } from './engine/constants.js';
 
 function hsl(h, s, l) {
   s /= 100; l /= 100;
@@ -328,22 +328,37 @@ export class Renderer {
     // placement preview radii (under icons)
     if (ui && ui.hoverTile >= 0 && ui.mode) this.drawPlacement(ui);
 
+    // railways (under everything else)
+    this.drawRails();
+    for (const u of g.units) if (u.type === 'train') this.drawTrain(u, alpha);
+
     // structures
     const r = Math.max(5, Math.min(15, z * 2.4));
     for (const s of g.structs.values()) {
       const [sx, sy] = this.toScreen((s.tile % w) + 0.5, Math.floor(s.tile / w) + 0.5);
       if (!this.visible(sx, sy)) continue;
       const col = this.colors[s.owner];
-      drawBadge(ctx, s.type, sx, sy, r, css(shade(col, 0.55)));
+      const ally = this.allies && this.allies.has(s.owner);
+      drawBadge(ctx, s.type, sx, sy, r, css(shade(col, 0.55)), s.owner === this.me ? 'rgba(255,236,200,0.95)' : ally ? 'rgba(143,208,255,0.95)' : undefined);
       if (s.cooldown > 0 && (s.type === 'silo' || s.type === 'sam')) {
         ctx.beginPath(); ctx.strokeStyle = 'rgba(255,80,60,0.9)'; ctx.lineWidth = 2;
-        ctx.arc(sx, sy, r + 2, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (s.cooldown / (s.type === 'sam' ? 70 : 90)));
+        const full = s.type === 'sam' ? g.samCooldown(s) : g.siloCooldown(s);
+        ctx.arc(sx, sy, r + 2, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, s.cooldown / Math.max(1, full)));
         ctx.stroke();
+      }
+      if (s.level > 1 && r >= 6.5) {
+        const br = Math.max(5, r * 0.5), bx = sx + r * 0.78, by = sy - r * 0.78;
+        ctx.beginPath(); ctx.arc(bx, by, br, 0, Math.PI * 2);
+        ctx.fillStyle = '#f5a524'; ctx.fill();
+        ctx.lineWidth = 1.2; ctx.strokeStyle = 'rgba(20,14,4,0.9)'; ctx.stroke();
+        ctx.fillStyle = '#1b1203'; ctx.font = `800 ${Math.round(br * 1.25)}px Rubik, sans-serif`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(String(s.level), bx, by + 0.5);
       }
     }
 
     // units
-    for (const u of g.units) this.drawUnit(u, alpha, now);
+    for (const u of g.units) if (u.type !== 'train') this.drawUnit(u, alpha, now);
 
     // labels
     this.updateLabels();
@@ -360,9 +375,11 @@ export class Renderer {
       ctx.font = `700 ${size}px Rubik, system-ui, sans-serif`;
       ctx.lineWidth = Math.max(2, size * 0.18);
       ctx.strokeStyle = 'rgba(10,16,26,0.75)';
-      ctx.fillStyle = '#fff';
-      ctx.strokeText(p.name, sx, sy - size * 0.45);
-      ctx.fillText(p.name, sx, sy - size * 0.45);
+      const ally = this.allies && this.allies.has(id);
+      ctx.fillStyle = ally ? '#a8dcff' : '#fff';
+      const label = ally ? '\u2726 ' + p.name : p.name;
+      ctx.strokeText(label, sx, sy - size * 0.45);
+      ctx.fillText(label, sx, sy - size * 0.45);
       const ts = size * 0.8;
       ctx.font = `800 ${ts}px Rubik, system-ui, sans-serif`;
       ctx.lineWidth = Math.max(2, ts * 0.18);
@@ -372,6 +389,111 @@ export class Renderer {
     }
 
     this.drawFx(now);
+  }
+
+  // position along a tile path at a fractional index
+  pathPos(path, fi) {
+    fi = Math.max(0, Math.min(path.length - 1, fi));
+    const i0 = Math.floor(fi), i1 = Math.min(path.length - 1, i0 + 1), f = fi - i0, w = this.game.w;
+    const a = path[i0], b = path[i1];
+    const ax = a % w, ay = Math.floor(a / w), bx = b % w, by = Math.floor(b / w);
+    return [ax + (bx - ax) * f + 0.5, ay + (by - ay) * f + 0.5];
+  }
+
+  drawRails() {
+    const ctx = this.ctx, g = this.game, z = this.cam.z, w = g.w;
+    if (!g.rails || !g.rails.size) return;
+    const [wx0, wy0] = this.toWorld(-20, -20), [wx1, wy1] = this.toWorld(this.vw + 20, this.vh + 20);
+    const lines = (mine) => {
+      ctx.beginPath();
+      for (const [pid, edges] of g.rails) {
+        if ((pid === this.me) !== mine) continue;
+        for (const e of edges) {
+          if (!e._pts) {
+            // smoothed polyline: average neighbouring tiles, keep every 2nd point
+            const P = e.path, pts = [];
+            for (let i = 0; i < P.length; i += 2) {
+              let sx = 0, sy = 0, n = 0;
+              for (let k = Math.max(0, i - 2); k <= Math.min(P.length - 1, i + 2); k++) { sx += P[k] % w; sy += Math.floor(P[k] / w); n++; }
+              pts.push([sx / n + 0.5, sy / n + 0.5]);
+            }
+            const L = P[P.length - 1];
+            pts[0] = [(P[0] % w) + 0.5, Math.floor(P[0] / w) + 0.5];
+            pts.push([(L % w) + 0.5, Math.floor(L / w) + 0.5]);
+            let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+            for (const [x, y] of pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+            e._pts = pts; e._box = [x0, y0, x1, y1];
+          }
+          const b = e._box;
+          if (b[2] < wx0 || b[0] > wx1 || b[3] < wy0 || b[1] > wy1) continue;
+          e._pts.forEach(([x, y], i) => { const sx = (x - this.cam.x) * z + this.vw / 2, sy = (y - this.cam.y) * z + this.vh / 2; i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy); });
+        }
+      }
+    };
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    for (const mine of [false, true]) {
+      lines(mine);
+      ctx.globalAlpha = mine ? 1 : 0.6;
+      ctx.strokeStyle = 'rgba(38,30,24,0.85)';
+      ctx.lineWidth = Math.max(1.4, z * 0.55);
+      ctx.stroke();
+      if (z > 2.2) {
+        // sleepers
+        ctx.setLineDash([Math.max(1, z * 0.16), Math.max(2, z * 0.42)]);
+        ctx.strokeStyle = mine ? 'rgba(214,190,140,0.95)' : 'rgba(190,175,150,0.8)';
+        ctx.lineWidth = Math.max(2, z * 1.05);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = 'rgba(60,48,40,0.95)';
+        ctx.lineWidth = Math.max(1, z * 0.22);
+        ctx.stroke();
+      } else if (mine) {
+        ctx.strokeStyle = 'rgba(255,214,140,0.55)';
+        ctx.lineWidth = Math.max(0.6, z * 0.2);
+        ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = 1;
+    ctx.lineCap = 'butt';
+  }
+
+  drawTrain(u, alpha) {
+    const ctx = this.ctx, z = this.cam.z;
+    const fi = Math.min(u.path.length - 1, u.pi + TRAIN_SPEED * alpha);
+    const [hx, hy] = this.toScreen(...this.pathPos(u.path, fi));
+    if (!this.visible(hx, hy, 60)) return;
+    const col = this.colors[u.owner];
+    const len = Math.max(3.2, z * 0.95), wid = Math.max(2.2, z * 0.6), gap = 1.35;
+    for (let k = u.cars; k >= 0; k--) {
+      const f0 = fi - k * gap * Math.max(1, 3.2 / Math.max(1, z)) * 0.5;
+      if (f0 < 0) continue;
+      const [ax, ay] = this.toScreen(...this.pathPos(u.path, f0));
+      const [bx, by] = this.toScreen(...this.pathPos(u.path, f0 + 0.6));
+      const ang = Math.atan2(by - ay, bx - ax);
+      ctx.save();
+      ctx.translate(ax, ay); ctx.rotate(ang);
+      ctx.beginPath();
+      ctx.roundRect ? ctx.roundRect(-len / 2, -wid / 2, len, wid, wid * 0.3) : ctx.rect(-len / 2, -wid / 2, len, wid);
+      ctx.fillStyle = k === 0 ? css(shade(col, 0.7)) : k % 2 ? '#e9c46a' : css(shade(col, 1.15));
+      ctx.fill();
+      ctx.lineWidth = Math.max(0.8, z * 0.08); ctx.strokeStyle = 'rgba(15,20,30,0.9)'; ctx.stroke();
+      if (k === 0 && z > 2) { ctx.fillStyle = '#ffe8a8'; ctx.fillRect(len * 0.3, -wid * 0.25, len * 0.15, wid * 0.5); }
+      ctx.restore();
+    }
+  }
+
+  // small overview map: terrain + territories + current view rectangle
+  drawMinimap(mc) {
+    if (!this.map) return;
+    const W = mc.width, H = mc.height, c = mc.getContext('2d');
+    c.imageSmoothingEnabled = true;
+    c.fillStyle = '#163b5c'; c.fillRect(0, 0, W, H);
+    c.drawImage(this.terrainCanvas, 0, 0, W, H);
+    if (this.game && this.terrCanvas) c.drawImage(this.terrCanvas, 0, 0, W, H);
+    const [x0, y0] = this.toWorld(0, 0), [x1, y1] = this.toWorld(this.vw, this.vh);
+    const kx = W / this.map.w, ky = H / this.map.h;
+    c.strokeStyle = '#ffd27a'; c.lineWidth = 1.5 * (W / 210);
+    c.strokeRect(Math.max(0, x0 * kx), Math.max(0, y0 * ky), Math.min(W, (x1 - x0) * kx), Math.min(H, (y1 - y0) * ky));
   }
 
   unitPos(u, alpha) {
@@ -466,21 +588,56 @@ export class Renderer {
     if (ui.mode === 'atom' || ui.mode === 'hydrogen') {
       // show enemy air defence coverage
       for (const s of g.structs.values()) {
-        if (s.type !== 'sam' || s.owner === this.me) continue;
+        if (s.type !== 'sam' || s.owner === this.me || (this.allies && this.allies.has(s.owner))) continue;
         const [ax, ay] = this.toScreen((s.tile % w) + 0.5, Math.floor(s.tile / w) + 0.5);
-        ctx.beginPath(); ctx.arc(ax, ay, SAM_RADIUS * z, 0, Math.PI * 2);
+        ctx.beginPath(); ctx.arc(ax, ay, g.samRadius(s) * z, 0, Math.PI * 2);
         ctx.fillStyle = 'rgba(80,170,255,0.08)'; ctx.fill();
         ctx.strokeStyle = 'rgba(80,170,255,0.5)'; ctx.lineWidth = 1.5; ctx.stroke();
       }
       ctx.beginPath(); ctx.arc(sx, sy, NUKES[ui.mode].inner * z, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(255,60,40,0.18)'; ctx.fill();
     }
+    if (ui.mode === 'factory' || ui.mode === 'city' || ui.mode === 'port') {
+      // preview the rail links this building would get
+      const me = g.players[this.me], L = g.landId, tx = t % w, ty = Math.floor(t / w);
+      const reach = (lvl) => g.railReach({ level: lvl });
+      const links = [];
+      if (ui.mode === 'factory') {
+        const lvl = ui.upgrade ? ui.upgrade.level + 1 : 1;
+        R = reach(lvl);
+        for (const s of [...me.s.factory, ...me.s.city, ...me.s.port]) {
+          if (s.tile === t || L[s.tile] !== L[t]) continue;
+          const dx = (s.tile % w) - tx, dy = Math.floor(s.tile / w) - ty;
+          if (dx * dx + dy * dy <= R * R) links.push(s.tile);
+        }
+        col = 'rgba(255,214,140,0.9)';
+      }
+      for (const f of me.s.factory) {
+        if (f.tile === t || L[f.tile] !== L[t]) continue;
+        const rr = g.railReach(f), dx = (f.tile % w) - tx, dy = Math.floor(f.tile / w) - ty;
+        if (dx * dx + dy * dy <= rr * rr && !links.includes(f.tile)) links.push(f.tile);
+      }
+      ctx.setLineDash([5, 5]); ctx.strokeStyle = 'rgba(255,214,140,0.85)'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (const lt of links) { const [lx, ly] = this.toScreen((lt % w) + 0.5, Math.floor(lt / w) + 0.5); ctx.moveTo(sx, sy); ctx.lineTo(lx, ly); }
+      ctx.stroke(); ctx.setLineDash([]);
+    }
+    if (ui.upgrade && ui.mode === 'sam') R = g.samRadius({ level: ui.upgrade.level + 1 });
+    if (ui.upgrade && ui.mode === 'defense') R = g.defenseRadius({ level: ui.upgrade.level + 1 });
     if (R) {
       ctx.beginPath(); ctx.arc(sx, sy, R * z, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(255,255,255,0.07)'; ctx.fill();
       ctx.setLineDash([7, 5]); ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.stroke(); ctx.setLineDash([]);
     }
-    if (ui.mode !== 'atom' && ui.mode !== 'hydrogen') {
+    if (ui.upgrade) {
+      const r = Math.max(6, Math.min(15, z * 2.4));
+      ctx.beginPath(); ctx.arc(sx, sy, r + 4, 0, Math.PI * 2);
+      ctx.strokeStyle = ui.valid ? '#4cd07d' : '#eb4034'; ctx.lineWidth = 2.5; ctx.stroke();
+      ctx.font = '800 11px Rubik, sans-serif'; ctx.textAlign = 'center'; ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.fillStyle = ui.valid ? '#8ff0b0' : '#ff8a70';
+      const txt = 'UPGRADE \u2192 LV ' + (ui.upgrade.level + 1);
+      ctx.strokeText(txt, sx, sy - r - 12); ctx.fillText(txt, sx, sy - r - 12);
+    } else if (ui.mode !== 'atom' && ui.mode !== 'hydrogen') {
       const r = Math.max(6, Math.min(15, z * 2.4));
       ctx.globalAlpha = 0.75;
       drawBadge(ctx, ui.mode, sx, sy, r, ui.valid ? '#2e7d4f' : '#8a2a2a');
@@ -538,6 +695,30 @@ export class Renderer {
         ctx.font = '800 18px Rubik, sans-serif'; ctx.textAlign = 'center';
         ctx.lineWidth = 4; ctx.strokeStyle = `rgba(0,0,0,${0.6 * a})`; ctx.fillStyle = `rgba(143,208,255,${a})`;
         ctx.strokeText('+' + fmt(f.amount) + ' troops', sx, sy - 30 - age * 30); ctx.fillText('+' + fmt(f.amount) + ' troops', sx, sy - 30 - age * 30);
+        return true;
+      }
+      if (f.kind === 'upgrade') {
+        if (age > 0.9) return false;
+        const [sx, sy] = this.toScreen((f.tile % w) + 0.5, Math.floor(f.tile / w) + 0.5);
+        const k = age / 0.9;
+        ctx.beginPath(); ctx.arc(sx, sy, 8 + k * 34, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(245,165,36,${1 - k})`; ctx.lineWidth = 3 * (1 - k) + 1; ctx.stroke();
+        if (f.owner === this.me) {
+          ctx.font = '800 14px Rubik, sans-serif'; ctx.textAlign = 'center'; ctx.lineWidth = 3;
+          ctx.strokeStyle = `rgba(0,0,0,${0.7 * (1 - k)})`; ctx.fillStyle = `rgba(255,210,122,${1 - k})`;
+          ctx.strokeText('LEVEL ' + f.level, sx, sy - 22 - k * 18); ctx.fillText('LEVEL ' + f.level, sx, sy - 22 - k * 18);
+        }
+        return true;
+      }
+      if (f.kind === 'goldGift') {
+        if (age > 2.4 || (f.to !== this.me && f.from !== this.me)) return false;
+        const L = this.labels.get(this.me);
+        if (!L) return age < 2.4;
+        const [sx, sy] = this.toScreen(L.x, L.y);
+        const a = 1 - age / 2.4, txt = (f.to === this.me ? '+' : '\u2212') + fmt(f.amount) + ' gold';
+        ctx.font = '800 18px Rubik, sans-serif'; ctx.textAlign = 'center';
+        ctx.lineWidth = 4; ctx.strokeStyle = `rgba(0,0,0,${0.6 * a})`; ctx.fillStyle = f.to === this.me ? `rgba(255,214,90,${a})` : `rgba(255,138,112,${a})`;
+        ctx.strokeText(txt, sx, sy + 34 + age * 20); ctx.fillText(txt, sx, sy + 34 + age * 20);
         return true;
       }
       if (f.kind === 'gold') {

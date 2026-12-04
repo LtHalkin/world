@@ -16,6 +16,8 @@ export class NetClient {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = (this.ws = new WebSocket(`${proto}//${location.host}/api/ws?room=${encodeURIComponent(this.code)}`));
     ws.onopen = () => { this.retries = 0; this.send({ t: 'hello', name: this.name, token: this.token }); };
+    clearInterval(this.pinger);
+    this.pinger = setInterval(() => this.send({ t: 'ping' }), 5000);
     ws.onmessage = (e) => {
       let m;
       try { m = JSON.parse(e.data); } catch { return; }
@@ -32,5 +34,6 @@ export class NetClient {
 
   send(m) { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(m)); }
   intent(i) { this.send({ t: 'intent', i }); }
-  close() { this.closed = true; try { this.ws.close(1000); } catch {} }
+  close() { this.closed = true; clearInterval(this.pinger); try { this.ws.close(1000); } catch {} }
+  chat(text) { this.send({ t: 'chat', text }); }
 }

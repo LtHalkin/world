@@ -2,10 +2,10 @@
 import {
   TERRAIN_COST, DIFFICULTY, BUILDINGS, UNITS_BUY, buildCost, CITY_TROOPS, FACTORY_GOLD, PORT_GOLD,
   DEFENSE_RADIUS, DEFENSE_MULT, SAM_RADIUS, SAM_COOLDOWN, SILO_COOLDOWN, STRUCT_SPACING, NUKES,
-  BOAT_SPEED, MAX_BOATS, TRADE_INTERVAL, BATTLESHIP, SPAWN_RADIUS, REINFORCE_COST, REINFORCE_SHARE, REINFORCE_COOLDOWN, REINFORCE_CAP, START_TROOPS, START_GOLD, WIN_SHARE, TICKS_PER_SEC,
+  BOAT_SPEED, MAX_BOATS, TRADE_INTERVAL, BATTLESHIP, SPAWN_RADIUS, MAX_LEVEL, ALLY_REQUEST_TICKS, GOLD_REQUEST_SHARE, GOLD_REQUEST_COOLDOWN, BETRAYAL_TICKS, BETRAYAL_LOSS, REINFORCE_COST, REINFORCE_SHARE, REINFORCE_COOLDOWN, REINFORCE_CAP, RAIL_RADIUS, RAIL_RADIUS_LEVEL, TRAIN_INTERVAL, TRAIN_SPEED, TRAIN_GOLD, TRAIN_GOLD_LEVEL, MAX_TRAINS, START_TROOPS, START_GOLD, WIN_SHARE, TICKS_PER_SEC,
 } from './constants.js';
 import { RNG, Heap } from './util.js';
-import { botThink } from './ai.js';
+import { botThink, botAnswerAlliance, botAnswerGold } from './ai.js';
 
 const STRUCT_TYPES = Object.keys(BUILDINGS);
 
@@ -50,12 +50,38 @@ export class Game {
     this.queue = new Int32Array(n);
     this.parent = new Int32Array(n);
     this.pathCache = new Map();
+    this.alliances = new Map();   // pairKey -> { a, b, since, goldAt: {} }
+    this.requests = [];           // pending { id, kind: 'ally'|'gold', from, to, tick }
+    this.rails = new Map();       // player id -> railway edges [{ a, b, owner, path }]
+    this.railAdj = new Map();     // player id -> Map(station tile -> [{ to, e }])
+    this.railPaths = new Map();
+    this.railDirty = new Set();   // players whose network must be rebuilt
+    this.computeLandmasses();
 
     for (const hmn of cfg.humans || []) this.addPlayer(hmn.name, false, null);
     const nationList = map.nations.slice(0, Math.max(0, Math.min(cfg.nations ?? 40, map.nations.length)));
     for (const nat of nationList) {
       const p = this.addPlayer(nat.name, true, cfg.difficulty || 'medium');
       this.spawnAt(p, nat.y * w + nat.x);
+    }
+  }
+
+  // connected land regions (4-neighbour), used for railways
+  computeLandmasses() {
+    const w = this.w, h = this.h, n = this.n, T = this.type, L = (this.landId = new Int32Array(n)), Q = this.queue;
+    let id = 0;
+    for (let i = 0; i < n; i++) {
+      if (!T[i] || L[i]) continue;
+      id++;
+      let qh = 0, qt = 0;
+      L[i] = id; Q[qt++] = i;
+      while (qh < qt) {
+        const c = Q[qh++], x = c % w;
+        if (x > 0 && T[c - 1] && !L[c - 1]) { L[c - 1] = id; Q[qt++] = c - 1; }
+        if (x < w - 1 && T[c + 1] && !L[c + 1]) { L[c + 1] = id; Q[qt++] = c + 1; }
+        if (c >= w && T[c - w] && !L[c - w]) { L[c - w] = id; Q[qt++] = c - w; }
+        if (c + w < n && T[c + w] && !L[c + w]) { L[c + w] = id; Q[qt++] = c + w; }
+      }
     }
   }
 
@@ -67,6 +93,7 @@ export class Game {
       troops: START_TROOPS, gold: START_GOLD, tiles: 0, border: [], alive: true, spawned: false,
       sumX: 0, sumY: 0, spawnTile: -1, boats: 0, lastAttacker: 0, thinkOffset: id % 10,
       s: { city: [], factory: [], port: [], defense: [], sam: [], silo: [] }, battleships: 0,
+      lv: { city: 0, factory: 0, port: 0, defense: 0, sam: 0, silo: 0 }, betray: null, lastAttackTick: -9999,
       troopRate: 0, goldRate: 0, elimTick: 0, killedBy: 0, reinforceAt: 0,
     };
     this.players.push(p);
@@ -74,10 +101,10 @@ export class Game {
   }
 
   maxTroops(p) {
-    return 20000 + p.tiles * 18 + Math.sqrt(p.tiles) * 1200 + p.s.city.length * CITY_TROOPS;
+    return 20000 + p.tiles * 18 + Math.sqrt(p.tiles) * 1200 + p.lv.city * CITY_TROOPS;
   }
   goldPerTick(p) {
-    return 5 + p.tiles * 0.12 + Math.sqrt(p.tiles) * 2 + p.s.factory.length * FACTORY_GOLD + p.s.port.length * PORT_GOLD;
+    return 5 + p.tiles * 0.12 + Math.sqrt(p.tiles) * 2 + p.lv.factory * FACTORY_GOLD + p.lv.port * PORT_GOLD;
   }
   growthMult(p) { return p.isBot ? DIFFICULTY[p.diff]?.growth ?? 1 : 1; }
 
@@ -164,6 +191,9 @@ export class Game {
     p.troops = 0;
     for (const a of this.attacks) if (a.attacker === p.id) a.dead = true;
     this.units = this.units.filter((u) => u.owner !== p.id);
+    for (const [k, al] of this.alliances) if (al.a === p.id || al.b === p.id) this.alliances.delete(k);
+    this.requests = this.requests.filter((r) => r.from !== p.id && r.to !== p.id);
+    this.railDirty.add(p.id);
     const killer = by ? this.players[by] : null;
     this.event(`${p.name} was eliminated${killer ? ' by ' + killer.name : ''}`, 'elim', [p.id, by]);
   }
@@ -178,19 +208,127 @@ export class Game {
     const tm = TERRAIN_COST[this.type[t]];
     if (!tgt) return 18 * tm;
     const density = tgt.troops / Math.max(1, tgt.tiles);
-    const def = this.defended(t, tgt) ? DEFENSE_MULT : 1;
+    const def = this.defended(t, tgt);
     return (30 + density * 1.25) * tm * def;
   }
 
+  // defence multiplier on a tile: towers stack by level (radius and strength grow)
   defended(t, p) {
     const list = p.s.defense;
-    if (!list.length) return false;
-    const w = this.w, x = t % w, y = (t / w) | 0, r2 = DEFENSE_RADIUS * DEFENSE_RADIUS;
+    if (!list.length) return 1;
+    const w = this.w, x = t % w, y = (t / w) | 0;
+    let best = 1;
     for (const s of list) {
+      const r = this.defenseRadius(s);
       const dx = (s.tile % w) - x, dy = ((s.tile / w) | 0) - y;
-      if (dx * dx + dy * dy <= r2) return true;
+      if (dx * dx + dy * dy <= r * r) { const m = DEFENSE_MULT + (s.level - 1) * 0.75; if (m > best) best = m; }
     }
-    return false;
+    return best;
+  }
+  defenseRadius(s) { return DEFENSE_RADIUS + (s.level - 1) * 3; }
+  samRadius(s) { return SAM_RADIUS + (s.level - 1) * 8; }
+  samCooldown(s) { return Math.floor(SAM_COOLDOWN / s.level); }
+  siloCooldown(s) { return Math.floor(SILO_COOLDOWN / s.level); }
+
+  // ------------------------------------------------------------------ alliances
+  pairKey(a, b) { return a < b ? a * 65536 + b : b * 65536 + a; }
+  allied(a, b) { return a !== b && a > 0 && b > 0 && this.alliances.has(this.pairKey(a, b)); }
+  alliesOf(id) {
+    const out = [];
+    for (const al of this.alliances.values()) { if (al.a === id) out.push(al.b); else if (al.b === id) out.push(al.a); }
+    return out;
+  }
+  pendingRequest(kind, from, to) { return this.requests.find((r) => r.kind === kind && r.from === from && r.to === to); }
+
+  formAlliance(a, b) {
+    if (this.allied(a.id, b.id)) return;
+    this.alliances.set(this.pairKey(a.id, b.id), { a: Math.min(a.id, b.id), b: Math.max(a.id, b.id), since: this.tick, goldAt: {} });
+    this.requests = this.requests.filter((r) => !(r.kind === 'ally' && ((r.from === a.id && r.to === b.id) || (r.from === b.id && r.to === a.id))));
+    // cancel fighting between the new allies
+    for (const at of this.attacks) {
+      if (at.dead) continue;
+      if ((at.attacker === a.id && at.target === b.id) || (at.attacker === b.id && at.target === a.id)) {
+        this.players[at.attacker].troops += at.troops; at.troops = 0; at.dead = true;
+      }
+    }
+    if (a.betray && a.betray.target === b.id) a.betray = null;
+    if (b.betray && b.betray.target === a.id) b.betray = null;
+    this.event(`${a.name} and ${b.name} formed an alliance`, 'ally', [a.id, b.id]);
+  }
+
+  requestAlliance(p, tid) {
+    const q = this.players[tid];
+    if (!q || !q.alive || !p.alive || q === p || this.tick < this.spawnTicks) return;
+    if (this.allied(p.id, tid) || this.pendingRequest('ally', p.id, tid)) return;
+    if (this.pendingRequest('ally', tid, p.id)) return this.formAlliance(p, q); // they already asked us
+    if (q.isBot) {
+      if (botAnswerAlliance(this, q, p)) this.formAlliance(p, q);
+      else this.event(`${q.name} declined an alliance with ${p.name}`, 'allyNo', [p.id, tid]);
+      return;
+    }
+    this.requests.push({ id: this.nextId++, kind: 'ally', from: p.id, to: tid, tick: this.tick });
+    this.event(`${p.name} wants to form an alliance with ${q.name}`, 'allyReq', [p.id, tid]);
+  }
+
+  breakAlliance(p, tid) {
+    if (!this.allied(p.id, tid)) return;
+    this.alliances.delete(this.pairKey(p.id, tid));
+    p.betray = { target: tid, until: this.tick + BETRAYAL_TICKS };
+    this.event(`${p.name} broke the alliance with ${this.players[tid].name}`, 'allyBreak', [p.id, tid]);
+  }
+
+  requestGold(p, tid) {
+    const q = this.players[tid];
+    if (!q || !q.alive || !this.allied(p.id, tid)) return;
+    const al = this.alliances.get(this.pairKey(p.id, tid));
+    if (this.tick - (al.goldAt[p.id] ?? -1e9) < GOLD_REQUEST_COOLDOWN) return;
+    if (this.pendingRequest('gold', p.id, tid)) return;
+    al.goldAt[p.id] = this.tick;
+    if (q.isBot) {
+      if (botAnswerGold(this, q, p)) this.giveGold(q, p);
+      else this.event(`${q.name} refused to send gold to ${p.name}`, 'allyNo', [p.id, tid]);
+      return;
+    }
+    this.requests.push({ id: this.nextId++, kind: 'gold', from: p.id, to: tid, tick: this.tick });
+  }
+
+  giveGold(from, to) {
+    const amount = Math.floor(from.gold * GOLD_REQUEST_SHARE);
+    from.gold -= amount; to.gold += amount;
+    this.event(`${from.name} sent ${to.name} ${amount >= 1000 ? Math.round(amount / 1000) + 'K' : amount} gold`, 'gold', [to.id, from.id]);
+    this.fx.push({ kind: 'goldGift', to: to.id, from: from.id, amount });
+  }
+
+  answerRequest(p, reqId, accept) {
+    const i = this.requests.findIndex((r) => r.id === reqId && r.to === p.id);
+    if (i < 0) return;
+    const r = this.requests[i];
+    this.requests.splice(i, 1);
+    const from = this.players[r.from];
+    if (!from.alive) return;
+    if (r.kind === 'ally') {
+      if (accept) this.formAlliance(from, p);
+      else this.event(`${p.name} declined an alliance with ${from.name}`, 'allyNo', [r.from, p.id]);
+    } else if (r.kind === 'gold') {
+      if (accept && this.allied(p.id, r.from)) this.giveGold(p, from);
+      else this.event(`${p.name} refused to send gold to ${from.name}`, 'allyNo', [r.from, p.id]);
+    }
+  }
+
+  // Attacking someone you betrayed within the betrayal window costs half your army,
+  // which defects to the victim. Returns false if the attack must not happen at all.
+  checkHostility(p, tid) {
+    if (!tid) return true;
+    if (this.allied(p.id, tid)) return false;
+    if (p.betray && p.betray.target === tid && this.tick <= p.betray.until) {
+      const q = this.players[tid];
+      const lost = Math.floor(p.troops * BETRAYAL_LOSS);
+      p.troops -= lost; q.troops += lost;
+      p.betray = null;
+      this.event(`${p.name} betrayed ${q.name} — ${lost >= 1000 ? Math.round(lost / 1000) + 'K' : lost} troops deserted to ${q.name}`, 'betray', [p.id, tid]);
+    }
+    p.lastAttackTick = this.tick;
+    return true;
   }
 
   launchAttack(p, tile, ratio) {
@@ -199,14 +337,19 @@ export class Game {
     const tid = this.owner[tile];
     if (tid === p.id) return;
     if (tid && !this.players[tid].alive) return;
+    if (this.allied(p.id, tid)) return;
     ratio = Math.max(0.01, Math.min(1, +ratio || 0.25));
-    const troops = Math.floor(p.troops * ratio);
-    if (troops < 1) return;
+    if (Math.floor(p.troops * ratio) < 1) return;
     if (this.bordersPlayer(p, tid)) {
+      this.checkHostility(p, tid);
+      const troops = Math.floor(p.troops * ratio);
       p.troops -= troops;
       this.addAttack(p, tid, troops);
     } else {
-      this.launchBoat(p, tile, troops);
+      const plan = this.planBoat(p, tile);
+      if (!plan) return;
+      this.checkHostility(p, this.owner[plan.shore]);
+      this.sendBoat(p, plan, Math.floor(p.troops * ratio));
     }
   }
 
@@ -340,20 +483,30 @@ export class Game {
   }
 
   launchBoat(p, tile, troops) {
-    if (p.boats >= MAX_BOATS) return false;
+    const plan = this.planBoat(p, tile);
+    if (!plan) return false;
+    this.sendBoat(p, plan, troops);
+    return true;
+  }
+
+  sendBoat(p, plan, troops) {
+    if (troops < 1) return;
+    p.troops -= troops;
+    p.boats++;
+    this.units.push({ id: this.nextId++, type: 'boat', owner: p.id, path: plan.path, pi: 0, troops, land: plan.shore, targetOwner: this.owner[plan.shore] });
+  }
+
+  planBoat(p, tile) {
+    if (p.boats >= MAX_BOATS) return null;
     const shore = this.nearestShore(tile);
-    if (shore < 0) return false;
+    if (shore < 0 || this.allied(p.id, this.owner[shore])) return null;
     const pid = p.id, O = this.owner;
     const goal = (c) => {
       const w = this.w, x = c % w, y = (c / w) | 0;
       return (x > 0 && O[c - 1] === pid) || (x < w - 1 && O[c + 1] === pid) || (y > 0 && O[c - w] === pid) || (y < this.h - 1 && O[c + w] === pid);
     };
     const path = this.waterSearch(this.waterNeighbors(shore), goal);
-    if (!path) return false;
-    p.troops -= troops;
-    p.boats++;
-    this.units.push({ id: this.nextId++, type: 'boat', owner: pid, path, pi: 0, troops, land: shore, targetOwner: O[shore] });
-    return true;
+    return path ? { path, shore } : null;
   }
 
   landBoat(u) {
@@ -387,7 +540,7 @@ export class Game {
   structCount(p, type) {
     if (type === 'battleship') return p.battleships;
     if (type === 'atom' || type === 'hydrogen') return 0;
-    return p.s[type].length;
+    return p.lv[type];
   }
   costFor(p, type) { return buildCost(type, this.structCount(p, type)); }
 
@@ -410,9 +563,30 @@ export class Game {
     if (type === 'battleship') return this.buildBattleship(p, tile);
     if (this.canBuild(p, type, tile)) return false;
     p.gold -= this.costFor(p, type);
-    const s = { id: this.nextId++, type, owner: p.id, tile, cooldown: 0, timer: this.nextId % TRADE_INTERVAL };
+    const s = { id: this.nextId++, type, owner: p.id, tile, cooldown: 0, timer: this.nextId % TRADE_INTERVAL, level: 1 };
     this.structs.set(tile, s);
     p.s[type].push(s);
+    p.lv[type] += 1;
+    if (type === 'city' || type === 'port' || type === 'factory') this.railDirty.add(p.id);
+    return true;
+  }
+
+  canUpgrade(p, tile) {
+    const s = this.structs.get(tile);
+    if (!s || s.owner !== p.id) return 'Not your building';
+    if (s.level >= MAX_LEVEL) return 'Already at max level';
+    if (p.gold < this.costFor(p, s.type)) return 'Not enough gold';
+    return null;
+  }
+
+  upgrade(p, tile) {
+    if (!p.alive || this.tick < this.spawnTicks || this.canUpgrade(p, tile)) return false;
+    const s = this.structs.get(tile);
+    p.gold -= this.costFor(p, s.type);
+    s.level++;
+    p.lv[s.type] += 1;
+    if (s.type === 'factory') this.railDirty.add(p.id);
+    this.fx.push({ kind: 'upgrade', tile, owner: p.id, level: s.level });
     return true;
   }
 
@@ -420,15 +594,135 @@ export class Game {
     const old = this.players[s.owner], np = this.players[id];
     const i = old.s[s.type].indexOf(s);
     if (i >= 0) old.s[s.type].splice(i, 1);
+    old.lv[s.type] -= s.level;
     s.owner = id;
     np.s[s.type].push(s);
+    np.lv[s.type] += s.level;
+    this.railDirty.add(old.id); this.railDirty.add(id);
   }
 
   destroyStruct(s) {
     const old = this.players[s.owner];
     const i = old.s[s.type].indexOf(s);
     if (i >= 0) old.s[s.type].splice(i, 1);
+    old.lv[s.type] -= s.level;
     this.structs.delete(s.tile);
+    this.railDirty.add(old.id);
+  }
+
+  // ------------------------------------------------------------------ railways
+  railReach(f) { return RAIL_RADIUS + (f.level - 1) * RAIL_RADIUS_LEVEL; }
+
+  // shortest 8-direction path a -> b over the owner's land, inside a box around both ends
+  railPath(a, b, pid) {
+    const key = a < b ? a * this.n + b : b * this.n + a;
+    const O = this.owner;
+    const cached = this.railPaths.get(key);
+    if (cached && cached.every((t) => O[t] === pid)) return cached;
+    const w = this.w, h = this.h, M = this.mark, Q = this.queue, P = this.parent;
+    const ax = a % w, ay = (a / w) | 0, bx = b % w, by = (b / w) | 0, m = 14;
+    const x0 = Math.max(0, Math.min(ax, bx) - m), x1 = Math.min(w - 1, Math.max(ax, bx) + m);
+    const y0 = Math.max(0, Math.min(ay, by) - m), y1 = Math.min(h - 1, Math.max(ay, by) + m);
+    const st = ++this.stamp;
+    let qh = 0, qt = 0, path = null;
+    M[a] = st; P[a] = -1; Q[qt++] = a;
+    while (qh < qt) {
+      const c = Q[qh++];
+      if (c === b) {
+        path = [];
+        for (let k = c; k !== -1; k = P[k]) path.push(k);
+        path.reverse();
+        break;
+      }
+      const x = c % w, y = (c / w) | 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < y0 || yy > y1) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue;
+          const xx = x + dx;
+          if (xx < x0 || xx > x1) continue;
+          const j = yy * w + xx;
+          if (O[j] !== pid || M[j] === st) continue;
+          if (dx && dy && O[y * w + xx] !== pid && O[yy * w + x] !== pid) continue;
+          M[j] = st; P[j] = c; Q[qt++] = j;
+        }
+      }
+    }
+    if (path && a > b) path.reverse(); // stored from the lower tile to the higher one
+    if (this.railPaths.size > 6000) this.railPaths.clear();
+    if (path) this.railPaths.set(key, path); else this.railPaths.delete(key);
+    return path;
+  }
+
+  rebuildRails() {
+    const ids = [...this.railDirty].sort((x, y) => x - y);
+    this.railDirty.clear();
+    const w = this.w, L = this.landId;
+    for (const pid of ids) {
+      const p = this.players[pid];
+      this.rails.delete(pid);
+      this.railAdj.delete(pid);
+      if (!p || !p.alive || !p.s.factory.length) continue;
+      const edges = [], adj = new Map();
+      const nodes = [...p.s.factory, ...p.s.city, ...p.s.port];
+      const seen = new Set();
+      for (const f of p.s.factory) {
+        const R = this.railReach(f), fx = f.tile % w, fy = (f.tile / w) | 0;
+        for (const s of nodes) {
+          if (s === f || L[s.tile] !== L[f.tile]) continue;
+          const dx = (s.tile % w) - fx, dy = ((s.tile / w) | 0) - fy;
+          if (dx * dx + dy * dy > R * R) continue;
+          const lo = Math.min(f.tile, s.tile), hi = Math.max(f.tile, s.tile), key = lo * this.n + hi;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const path = this.railPath(lo, hi, pid);
+          if (!path) continue;
+          const e = { a: lo, b: hi, owner: pid, path };
+          edges.push(e);
+          if (!adj.has(lo)) adj.set(lo, []);
+          if (!adj.has(hi)) adj.set(hi, []);
+          adj.get(lo).push({ to: hi, e });
+          adj.get(hi).push({ to: lo, e });
+        }
+      }
+      if (edges.length) { this.rails.set(pid, edges); this.railAdj.set(pid, adj); }
+    }
+  }
+
+  // stations reachable by rail from one of a player's structure tiles
+  railNetwork(pid, tile) {
+    const adj = this.railAdj.get(pid);
+    const out = [], parent = new Map([[tile, null]]), q = [tile];
+    if (!adj) return { stations: out, parent };
+    for (let i = 0; i < q.length; i++) {
+      for (const { to, e } of adj.get(q[i]) || []) {
+        if (parent.has(to)) continue;
+        parent.set(to, { from: q[i], e });
+        q.push(to); out.push(to);
+      }
+    }
+    return { stations: out, parent };
+  }
+
+  dispatchTrain(f, trainCount) {
+    const p = this.players[f.owner];
+    if ((trainCount.get(p.id) || 0) >= MAX_TRAINS) return;
+    const { stations, parent } = this.railNetwork(p.id, f.tile);
+    if (!stations.length) return;
+    const dest = stations[this.rng.int(stations.length)];
+    const legs = [];
+    for (let t = dest; parent.get(t); t = parent.get(t).from) legs.push(parent.get(t));
+    legs.reverse();
+    const path = [f.tile];
+    for (const { from, e } of legs) {
+      const seg = e.a === from ? e.path : e.path.slice().reverse();
+      for (let k = 1; k < seg.length; k++) path.push(seg[k]);
+    }
+    if (path.length < 2) return;
+    const gold = TRAIN_GOLD + TRAIN_GOLD_LEVEL * (f.level - 1);
+    this.units.push({ id: this.nextId++, type: 'train', owner: p.id, path, pi: 0, gold, destTile: dest, cars: Math.min(5, 2 + Math.floor(f.level / 3)) });
+    trainCount.set(p.id, (trainCount.get(p.id) || 0) + 1);
   }
 
   nearestOf(list, tile, filter) {
@@ -464,19 +758,19 @@ export class Game {
     if (p.gold < cost) return false;
     const silo = this.nearestOf(p.s.silo, tile, (s) => s.cooldown <= 0);
     if (!silo) return false;
+    if (!this.checkHostility(p, this.owner[tile])) return false;
     p.gold -= cost;
-    silo.cooldown = SILO_COOLDOWN;
+    silo.cooldown = this.siloCooldown(silo);
     const w = this.w;
     const dx = (tile % w) - (silo.tile % w), dy = ((tile / w) | 0) - ((silo.tile / w) | 0);
     const dist = Math.sqrt(dx * dx + dy * dy);
     const dur = 25 + Math.floor(dist / 5);
     const m = { id: this.nextId++, type: 'missile', kind, owner: p.id, from: silo.tile, to: tile, t: 0, dur, intercept: -1 };
     // air defense
-    const r2 = SAM_RADIUS * SAM_RADIUS;
     for (const s of this.structs.values()) {
-      if (s.type !== 'sam' || s.owner === p.id || s.cooldown > 0) continue;
-      const sx = (s.tile % w) - (tile % w), sy = ((s.tile / w) | 0) - ((tile / w) | 0);
-      if (sx * sx + sy * sy <= r2) { s.cooldown = SAM_COOLDOWN; m.intercept = Math.floor(dur * 0.78); m.sam = s.tile; m.samOwner = s.owner; break; }
+      if (s.type !== 'sam' || s.owner === p.id || s.cooldown > 0 || this.allied(s.owner, p.id)) continue;
+      const sx = (s.tile % w) - (tile % w), sy = ((s.tile / w) | 0) - ((tile / w) | 0), r = this.samRadius(s);
+      if (sx * sx + sy * sy <= r * r) { s.cooldown = this.samCooldown(s); m.intercept = Math.floor(dur * 0.78); m.sam = s.tile; m.samOwner = s.owner; break; }
     }
     this.units.push(m);
     const victim = this.owner[tile];
@@ -544,10 +838,22 @@ export class Game {
         if (u.pi >= u.path.length - 1) {
           u.dead = true;
           const a = this.players[u.owner], b = this.players[u.dest];
-          const gold = 4000 + u.path.length * 70;
+          const gold = Math.floor((4000 + u.path.length * 70) * (this.allied(u.owner, u.dest) ? 1.5 : 1));
           if (a.alive) a.gold += gold;
           if (b && b.alive && this.owner[u.destTile] === u.dest) b.gold += gold;
           this.fx.push({ kind: 'gold', tile: u.path[u.path.length - 1], amount: gold, owner: u.owner });
+        }
+      } else if (u.type === 'train') {
+        u.pi += TRAIN_SPEED;
+        const o = this.owner[u.path[Math.min(u.path.length - 1, Math.floor(u.pi))]];
+        if (o !== u.owner && !this.allied(o, u.owner)) { u.dead = true; this.railDirty.add(u.owner); continue; } // line cut: reroute
+        if (u.pi >= u.path.length - 1) {
+          u.dead = true;
+          const st = this.structs.get(u.destTile), p = this.players[u.owner];
+          if (st && st.owner === u.owner && p.alive) {
+            p.gold += u.gold;
+            this.fx.push({ kind: 'gold', tile: u.destTile, amount: u.gold, owner: u.owner });
+          }
         }
       } else if (u.type === 'battleship') {
         this.stepBattleship(u);
@@ -589,7 +895,7 @@ export class Game {
     const x = u.tile % w, y = (u.tile / w) | 0, r2 = BATTLESHIP.range * BATTLESHIP.range;
     let best = null, bd = Infinity;
     for (const v of this.units) {
-      if (v.dead || v.owner === u.owner || v.type === 'missile') continue;
+      if (v.dead || v.owner === u.owner || v.type === 'missile' || v.type === 'train' || this.allied(v.owner, u.owner)) continue;
       const t = this.unitTile(v);
       const dx = (t % w) - x, dy = ((t / w) | 0) - y, d = dx * dx + dy * dy;
       if (d <= r2 && d < bd) { bd = d; best = v; }
@@ -617,13 +923,21 @@ export class Game {
   }
 
   stepStructures() {
-    let tradeCount = 0;
+    if (this.railDirty.size) this.rebuildRails();
+    let tradeCount = 0, trainCount = null;
     for (const u of this.units) if (u.type === 'trade') tradeCount++;
     let allPorts = null;
     for (const s of this.structs.values()) {
       if (s.cooldown > 0) s.cooldown--;
+      if (s.type === 'factory') {
+        if (++s.timer < TRAIN_INTERVAL) continue;
+        s.timer = 0;
+        if (!trainCount) { trainCount = new Map(); for (const u of this.units) if (u.type === 'train' && !u.dead) trainCount.set(u.owner, (trainCount.get(u.owner) || 0) + 1); }
+        this.dispatchTrain(s, trainCount);
+        continue;
+      }
       if (s.type !== 'port') continue;
-      s.timer++;
+      s.timer += s.level;
       if (s.timer < TRADE_INTERVAL) continue;
       s.timer = 0;
       if (tradeCount >= 90) continue;
@@ -675,6 +989,11 @@ export class Game {
         for (const a of this.attacks) if (a.attacker === pid && a.target === Math.floor(+it.target) && !a.dead) { p.troops += a.troops * 0.75; a.troops = 0; a.dead = true; }
         return;
       }
+      case 'upgrade': return void this.upgrade(p, tile);
+      case 'ally': return this.requestAlliance(p, Math.floor(+it.target));
+      case 'unally': return this.breakAlliance(p, Math.floor(+it.target));
+      case 'gold': return this.requestGold(p, Math.floor(+it.target));
+      case 'answer': return this.answerRequest(p, Math.floor(+it.req), !!it.accept);
       case 'leave':
         if (p.human) { p.isBot = true; p.diff = 'medium'; p.left = true; this.event(`${p.name} left the game`, 'info', [pid]); }
         return;
@@ -732,6 +1051,7 @@ export class Game {
       const think = DIFFICULTY[p.diff]?.think ?? 10;
       if ((this.tick + p.thinkOffset) % think === 0) botThink(this, p);
     }
+    if (this.requests.length && this.tick % 5 === 0) this.requests = this.requests.filter((r) => this.tick - r.tick < ALLY_REQUEST_TICKS);
     if (this.tick % 10 === 0) this.checkWin();
   }
 

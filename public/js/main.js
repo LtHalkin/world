@@ -1,7 +1,11 @@
-// App controller: menus, lobby, game loop, input and HUD.
+// App controller: menus, lobby, chat, game loop, input and HUD.
 import { Game } from './engine/game.js';
-import { TICK_MS, BUILDINGS, UNITS_BUY, NUKES, SAM_RADIUS, WIN_SHARE, REINFORCE_COST, REINFORCE_COOLDOWN } from './engine/constants.js';
-import { Renderer, fmt, css } from './render.js';
+import {
+  TICK_MS, BUILDINGS, UNITS_BUY, NUKES, WIN_SHARE, REINFORCE_COST, REINFORCE_COOLDOWN, MAX_LEVEL, DIFFICULTY,
+  CITY_TROOPS, FACTORY_GOLD, PORT_GOLD, ALLY_REQUEST_TICKS, GOLD_REQUEST_SHARE, GOLD_REQUEST_COOLDOWN, BETRAYAL_LOSS,
+  TRAIN_GOLD, TRAIN_GOLD_LEVEL,
+} from './engine/constants.js';
+import { Renderer, fmt, css, playerColor } from './render.js';
 import { NetClient } from './net.js';
 import { iconDataURL } from './icons.js';
 
@@ -33,6 +37,8 @@ const state = {
   cfg: null,
   lobby: null,
   hashes: new Map(),
+  ctx: null,             // open context menu { tile, kind, id }
+  reqCards: new Map(),
 };
 
 // ------------------------------------------------------------------ loading
@@ -53,6 +59,7 @@ const playerName = () => {
   localStorage.setItem('tc_name', n);
   return n;
 };
+for (const i of document.querySelectorAll('.feature-list i[data-icon]')) i.innerHTML = `<img alt="" src="${iconDataURL(i.dataset.icon, 64, null)}">`;
 
 function segValue(id) { return $(id).querySelector('.on')?.dataset.v; }
 function setSeg(id, v) { for (const b of $(id).querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === String(v)); }
@@ -82,6 +89,10 @@ function showScreen(name) {
   $('lobby').classList.toggle('hidden', name !== 'lobby');
   $('hud').classList.toggle('hidden', name !== 'game');
   $('modal').classList.add('hidden');
+  document.body.classList.toggle('ingame', name === 'game');
+  $('chat').classList.toggle('hidden', !state.net || name === 'menu');
+  $('vignette').classList.toggle('hidden', name === 'game');
+  closeCtx();
   state.mode = name;
 }
 
@@ -94,6 +105,7 @@ $('playSingle').onclick = () => {
     duration: +segValue('spDuration'),
     spawnSeconds: 12,
   };
+  if (state.net) { state.net.close(); state.net = null; }
   state.local = true;
   startGame(cfg, 1);
 };
@@ -109,6 +121,7 @@ $('createRoom').onclick = async () => {
 $('joinRoom').onclick = () => {
   const code = $('codeInput').value.trim().toUpperCase();
   if (/^[A-Z0-9]{4,12}$/.test(code)) joinRoom(code);
+  else toast('Enter a valid room code');
 };
 $('codeInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('joinRoom').click(); });
 $('leaveLobby').onclick = () => leaveToMenu();
@@ -135,20 +148,20 @@ function joinRoom(code) {
   $('lobbyCode').textContent = code;
   $('lobbyPlayers').innerHTML = '';
   $('lobbyInfo').textContent = 'Connecting…';
-  showScreen('lobby');
+  $('lobbyKind').textContent = code.startsWith('P') ? 'Public match' : 'Private room';
+  $('chatLog').innerHTML = '';
   history.replaceState(null, '', code.startsWith('P') ? '/' : `/?room=${code}`);
   state.net = new NetClient(code, playerName(), {
     onLobby(m) {
       state.lobby = m;
       const ul = $('lobbyPlayers');
-      ul.innerHTML = '';
-      m.players.forEach((p, i) => {
-        const li = document.createElement('li');
-        li.textContent = p.name + (i === m.you ? ' (you)' : '');
-        if (i === m.host) { const em = document.createElement('em'); em.textContent = m.public ? '' : 'HOST'; li.appendChild(em); }
-        if (!p.online) li.style.opacity = 0.5;
-        ul.appendChild(li);
-      });
+      const max = m.public ? 16 : Math.max(4, m.players.length + 1);
+      let html = m.players.map((p, i) => {
+        const col = css(playerColor(i + 1, i === m.you));
+        return `<li style="${p.online ? '' : 'opacity:.45'}"><span class="av" style="background:${col}">${esc((p.name[0] || '?').toUpperCase())}</span><span class="nm">${esc(p.name)}${i === m.you ? ' (you)' : ''}</span>${i === m.host && !m.public ? '<em>HOST</em>' : ''}</li>`;
+      }).join('');
+      for (let i = m.players.length; i < Math.min(max, m.players.length + 2); i++) html += '<li class="empty"><span class="av">?</span><span class="nm">Waiting…</span></li>';
+      ul.innerHTML = html;
       setSeg('mpDifficulty', m.settings.difficulty);
       setSeg('mpNations', m.settings.nations);
       setSeg('mpDuration', m.settings.duration);
@@ -156,7 +169,9 @@ function joinRoom(code) {
       for (const id of ['mpDifficulty', 'mpNations', 'mpDuration']) $(id).classList.toggle('locked', !isHost);
       $('startRoom').classList.toggle('hidden', !isHost);
       $('copyLink').classList.toggle('hidden', m.public);
+      $('lobbyKind').textContent = m.public ? 'Public match' : 'Private room';
       state.lobbyClockSkew = m.now - Date.now();
+      if (state.mode !== 'game') { showScreen('lobby'); }
       updateLobbyInfo();
     },
     onStart(m) {
@@ -175,13 +190,15 @@ function joinRoom(code) {
       state.turns.push([m.n, m.i]);
       state.received = m.n;
     },
+    onChat(m) { addChat(m.from, m.text, m.pid); },
     onError(m) { alert(m.error); leaveToMenu(); },
-    onNotice(m) { $('lobbyInfo').textContent = m.text; },
+    onNotice(m) { if (state.mode === 'lobby') $('lobbyInfo').textContent = m.text; else addChat(null, m.text); },
     onClosed(reason) {
       if (state.mode === 'game' && !state.ended) toast('Disconnected: ' + reason);
       if (state.mode === 'lobby') leaveToMenu();
     },
   });
+  showScreen('lobby');
 }
 
 function updateLobbyInfo() {
@@ -191,15 +208,15 @@ function updateLobbyInfo() {
   const online = m.players.filter((p) => p.online).length;
   const min = m.minPlayers || 2;
   if (m.public) {
-    if (!m.startAt) $('lobbyInfo').textContent = `Public match · ${n}/16 · waiting for at least ${min} players…`;
+    if (!m.startAt) $('lobbyInfo').textContent = `${n}/16 players · waiting for at least ${min} players…`;
     else {
       const left = Math.max(0, Math.ceil((m.startAt - (Date.now() + (state.lobbyClockSkew || 0))) / 1000));
-      $('lobbyInfo').textContent = `Public match · ${n}/16 players · starts in ${left}s`;
+      $('lobbyInfo').textContent = `${n}/16 players · starting in ${left}s`;
     }
   } else if (online < min) {
     $('lobbyInfo').textContent = `${n} player${n === 1 ? '' : 's'} · invite at least ${min - online} more to start`;
   } else {
-    $('lobbyInfo').textContent = `${n} players · ${m.you === m.host ? 'you are the host — start when ready' : 'waiting for the host to start'}`;
+    $('lobbyInfo').textContent = `${n} players ready · ${m.you === m.host ? 'you are the host — start when ready' : 'waiting for the host to start'}`;
   }
   const sb = $('startRoom');
   sb.disabled = online < min;
@@ -215,8 +232,39 @@ function leaveToMenu() {
   history.replaceState(null, '', '/');
   renderer.game = null;
   renderer.fitWorld();
+  for (const el of state.reqCards.values()) el.remove();
+  state.reqCards.clear();
   showScreen('menu');
 }
+
+// ------------------------------------------------------------------ chat
+function chatColor(pid) {
+  if (!pid) return '#8a9ab0';
+  if (state.game && renderer.colors && renderer.colors[pid]) return css(renderer.colors[pid]);
+  const me = state.lobby ? state.lobby.you + 1 : 0;
+  return css(playerColor(pid, pid === me));
+}
+function addChat(from, text, pid) {
+  const log = $('chatLog');
+  const d = document.createElement('div');
+  d.className = 'msg';
+  d.innerHTML = from ? `<b style="color:${chatColor(pid)}">${esc(from)}</b>${esc(text)}` : `<i style="color:#8a9ab0">${esc(text)}</i>`;
+  log.appendChild(d);
+  while (log.children.length > 40) log.firstChild.remove();
+  log.scrollTop = log.scrollHeight;
+  setTimeout(() => d.classList.add('faded'), 14000);
+}
+const chatInput = $('chatInput');
+$('chatForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const text = chatInput.value.trim();
+  if (text && state.net) state.net.chat(text.slice(0, 140));
+  chatInput.value = '';
+  chatInput.blur();
+});
+chatInput.addEventListener('focus', () => $('chat').classList.add('open'));
+chatInput.addEventListener('blur', () => $('chat').classList.remove('open'));
+chatInput.addEventListener('keydown', (e) => { if (e.key === 'Escape') { chatInput.value = ''; chatInput.blur(); } e.stopPropagation(); });
 
 // ------------------------------------------------------------------ game start
 function startGame(cfg, me) {
@@ -233,14 +281,22 @@ function startGame(cfg, me) {
   state.feedSeen = 0;
   state.spawnFocused = false;
   state.hashes = new Map();
+  state.atkHtml = '';
+  for (const el of state.reqCards.values()) el.remove();
+  state.reqCards.clear();
   $('feed').innerHTML = '';
   $('btnSpeed').classList.toggle('hidden', !state.local);
   $('btnSpeed').querySelector('span').textContent = '1x';
   renderer.setGame(state.game, me);
+  renderer.allies = new Set();
   renderer.fitWorld();
   buildDock();
+  const p = state.game.players[me];
+  $('myName').textContent = p.name;
+  $('myBadge').textContent = (p.name[0] || '?').toUpperCase();
+  $('myBadge').style.background = css(renderer.colors[me]);
   showScreen('game');
-  if (!localStorage.getItem('tc_helpSeen')) { $('help').classList.remove('hidden'); localStorage.setItem('tc_helpSeen', '1'); }
+  if (!localStorage.getItem('tc_helpSeen2')) { $('help').classList.remove('hidden'); localStorage.setItem('tc_helpSeen2', '1'); }
 }
 
 function sendIntent(it) {
@@ -250,7 +306,7 @@ function sendIntent(it) {
 }
 
 // ------------------------------------------------------------------ main loop
-let last = performance.now();
+let last = performance.now(), miniAt = 0;
 function frame(now) {
   const dt = Math.min(1000, now - last);
   last = now;
@@ -282,7 +338,6 @@ function frame(now) {
         if (g.tick % 50 === 0) { state.hashes.set(g.tick, g.hash()); if (state.hashes.size > 40) state.hashes.delete(state.hashes.keys().next().value); }
       };
       if (behind > 40) {
-        // far behind (joining / tab was hidden): fast-forward
         const t0 = performance.now();
         while (state.turns.length > 2 && performance.now() - t0 < 40) runTurn();
         state.acc = 0;
@@ -299,8 +354,16 @@ function frame(now) {
       if (state.turns.length >= 100) $('loadingTxt').textContent = `Catching up… ${state.turns.length} turns`;
     }
     updateHud();
+  } else if (renderer.map) {
+    // slow drift across the world behind the menus
+    const t = now / 1000;
+    renderer.cam.z = Math.max(renderer.minZ, Math.min(renderer.vw / renderer.map.w, renderer.vh / renderer.map.h) * 2.2);
+    renderer.cam.x = renderer.map.w * (0.5 + 0.3 * Math.sin(t * 0.035));
+    renderer.cam.y = renderer.map.h * (0.45 + 0.1 * Math.sin(t * 0.05));
+    renderer.clampCam();
   }
-  renderer.draw(g ? { hoverTile: state.hoverTile, mode: state.build, valid: buildValid() } : null);
+  renderer.draw(g ? { hoverTile: state.hoverTile, mode: state.build, valid: buildValid(), upgrade: upgradeTarget() } : null);
+  if (g && now - miniAt > 250 && !$('minimapWrap').classList.contains('hidden') && $('minimapWrap').offsetParent) { miniAt = now; renderer.drawMinimap($('minimap')); }
   requestAnimationFrame(frame);
 }
 
@@ -310,17 +373,26 @@ const ITEMS = [
   ...Object.entries(UNITS_BUY).map(([k, v]) => ({ id: k, ...v })),
 ];
 const RATIOS = [0.1, 0.25, 0.35, 0.5, 0.75, 1];
+const EFFECT = {
+  city: (lv) => `+${fmt(CITY_TROOPS)} max troops per level · you have ${lv} level${lv === 1 ? '' : 's'}`,
+  factory: (lv) => `+${fmt(FACTORY_GOLD * 10)} gold/s per level and railways · trains pay ${fmt(TRAIN_GOLD)} +${fmt(TRAIN_GOLD_LEVEL)} per upgrade`,
+  port: () => `+${fmt(PORT_GOLD * 10)} gold/s, trade ships, battleships · upgrades send ships faster`,
+  defense: () => 'Triples defence in its radius · upgrades widen and strengthen it',
+  sam: () => 'Shoots down missiles · upgrades extend range and reload faster',
+  silo: () => 'Launches missiles · upgrades reload faster',
+};
 
 function buildDock() {
   const bar = $('buildBar');
   bar.innerHTML = '';
   for (const it of ITEMS) {
     const b = document.createElement('button');
-    b.className = 'bitem';
+    b.className = 'bitem' + (it.id === 'battleship' ? ' sep' : '');
     b.dataset.id = it.id;
-    b.title = `${it.name} — ${it.desc}`;
     b.innerHTML = `<span class="key">${it.key}</span><span class="cnt"></span><img alt="" src="${iconDataURL(it.id, 64)}"><span class="cost"></span>`;
     b.onclick = () => selectBuild(it.id);
+    b.onmouseenter = () => showBuildTip(it.id, b);
+    b.onmouseleave = () => $('buildTip').classList.add('hidden');
     bar.appendChild(b);
   }
   const r = $('ratios');
@@ -334,6 +406,24 @@ function buildDock() {
   }
   setRatio(+(localStorage.getItem('tc_ratio') || 0.25));
 }
+function showBuildTip(id, el) {
+  const g = state.game, p = myPlayer();
+  if (!g || !p) return;
+  const it = ITEMS.find((i) => i.id === id);
+  const cost = g.costFor(p, id);
+  const isB = !!BUILDINGS[id];
+  const tip = $('buildTip');
+  tip.innerHTML = `<div class="tt-head"><img src="${iconDataURL(id, 48)}" width="24" height="24" alt="">${it.name} <small>key ${it.key}</small></div>
+    <div class="bt-desc">${esc(it.desc)}</div>
+    <div class="row2"><span>Cost</span><span class="${p.gold < cost ? 'warn' : ''}">${fmt(cost)} gold</span></div>
+    ${isB ? `<div class="row2"><span>Owned</span><span>${p.s[id].length} · ${p.lv[id]} levels</span></div>
+    <div class="hint">${EFFECT[id] ? EFFECT[id](p.lv[id]) : ''}</div>
+    <div class="hint" style="color:#ffd27a">Click one of your ${it.name}s to upgrade it (max Lv ${MAX_LEVEL})</div>` : ''}`;
+  tip.classList.remove('hidden');
+  const r = el.getBoundingClientRect(), tr = tip.getBoundingClientRect();
+  tip.style.left = Math.max(8, Math.min(window.innerWidth - tr.width - 8, r.left + r.width / 2 - tr.width / 2)) + 'px';
+  tip.style.top = (r.top - tr.height - 10) + 'px';
+}
 function setRatio(v) {
   state.ratio = v;
   localStorage.setItem('tc_ratio', v);
@@ -343,25 +433,53 @@ function selectBuild(id) {
   state.build = state.build === id ? null : id;
   state.selectedShip = null;
   renderer.selected = null;
+  closeCtx();
   for (const b of $('buildBar').children) b.classList.toggle('sel', b.dataset.id === state.build);
-  if (state.build) toast(`${ITEMS.find((i) => i.id === id).name}: ${ITEMS.find((i) => i.id === id).desc}`, false);
+  if (state.build) {
+    const it = ITEMS.find((i) => i.id === id);
+    toast(BUILDINGS[id] ? `${it.name}: click your land to build, or one of your ${it.name}s to upgrade it` : `${it.name}: ${it.desc}`, false);
+  }
 }
 
 function myPlayer() { return state.game?.players[state.me]; }
 
+// own structure near a tile (structures are a single tile: be forgiving)
+function structNear(t, owner, type) {
+  const g = state.game;
+  if (!g || t < 0) return null;
+  const w = g.w, x = t % w, y = Math.floor(t / w), R = Math.max(1, Math.round(9 / renderer.cam.z));
+  let best = null, bd = Infinity;
+  for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+    const xx = x + dx, yy = y + dy;
+    if (xx < 0 || yy < 0 || xx >= w || yy >= g.h) continue;
+    const s = g.structs.get(yy * w + xx);
+    if (!s || (owner && s.owner !== owner) || (type && s.type !== type)) continue;
+    const d = dx * dx + dy * dy;
+    if (d < bd) { bd = d; best = s; }
+  }
+  return best;
+}
+function upgradeTarget() {
+  if (!state.build || !BUILDINGS[state.build] || state.hoverTile < 0) return null;
+  return structNear(state.hoverTile, state.me, state.build);
+}
+
 function buildValid() {
   const g = state.game, p = myPlayer(), t = state.hoverTile;
   if (!g || !p || !state.build || t < 0) return false;
+  const up = upgradeTarget();
+  if (up) return !g.canUpgrade(p, up.tile);
   if (BUILDINGS[state.build]) return !g.canBuild(p, state.build, t);
   return true;
 }
 
 // ------------------------------------------------------------------ HUD
 let hudTick = -1;
+const FEED_ICON = { ally: '🤝', allyNo: '✋', allyBreak: '💔', betray: '🗡️', gold: '💰', allyReq: '📨', nuke: '☢️', elim: '💀', win: '🏆', naval: '⚓', sam: '🛡️', boat: '⛵', info: '📢' };
 function updateHud() {
   const g = state.game, p = myPlayer();
   if (!g || !p) return;
-  if (g.tick === hudTick && !state.dirtyHud) return;
+  if (g.tick === hudTick && !state.dirtyHud) { updateTooltip(); return; }
   hudTick = g.tick;
   state.dirtyHud = false;
 
@@ -369,6 +487,7 @@ function updateHud() {
   const inSpawn = g.tick < g.spawnTicks;
   const secs = inSpawn ? Math.ceil((g.spawnTicks - g.tick) / 10) : Math.max(0, Math.ceil((g.maxTicks - g.tick) / 10));
   $('timer').textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+  $('timer').parentElement.classList.toggle('warn', !inSpawn && secs < 120);
   const cm = $('centerMsg');
   if (inSpawn) {
     cm.style.opacity = 1;
@@ -385,7 +504,9 @@ function updateHud() {
   const max = g.maxTroops(p);
   $('troopsTxt').textContent = fmt(p.troops);
   $('troopRate').textContent = (p.troopRate >= 0 ? '+' : '') + fmt(p.troopRate) + '/s';
+  $('troopRate').classList.toggle('neg', p.troopRate < 0);
   $('troopMeter').style.width = Math.min(100, (p.troops / max) * 100) + '%';
+  $('troopMeter').classList.toggle('over', p.troops > max);
   $('goldTxt').textContent = fmt(p.gold);
   $('goldRate').textContent = '+' + fmt(p.goldRate) + '/s';
   $('sendsTxt').textContent = fmt(p.troops * state.ratio);
@@ -415,9 +536,15 @@ function updateHud() {
       else if (a.target === state.me) rows.push({ out: false, a, name: g.players[a.attacker].name });
     }
     for (const u of g.units) if (u.type === 'boat' && u.owner === state.me) rows.push({ out: true, boat: true, a: u, name: u.targetOwner ? g.players[u.targetOwner].name : 'Wilderness' });
-    const html = rows.slice(0, 6).map((r) => `<div class="atk ${r.out ? '' : 'def'}">${r.boat ? '⛵ ' : ''}${r.out ? '→' : '←'} ${esc(r.name)} <b>${fmt(r.a.troops)}</b>${r.out && !r.boat ? `<button data-retreat="${r.a.target}" title="Retreat">✕</button>` : ''}</div>`).join('');
+    const html = rows.slice(0, 6).map((r) => `<div class="atk ${r.out ? '' : 'def'}">${r.boat ? '⛵ ' : ''}${r.out ? '⚔ →' : '🛡 ←'} ${esc(r.name)} <b>${fmt(r.a.troops)}</b>${r.out && !r.boat ? `<button data-retreat="${r.a.target}" title="Retreat">✕</button>` : ''}</div>`).join('');
     if (html !== state.atkHtml) { $('attacks').innerHTML = html; state.atkHtml = html; }
   }
+
+  // alliances
+  const allies = g.alliesOf(state.me);
+  renderer.allies = new Set(allies);
+  $('allyCount').textContent = '🤝 ' + allies.length;
+  updateRequests();
 
   // ranking + world control
   if (g.tick % 5 === 0 || state.dirtyRank) {
@@ -425,12 +552,14 @@ function updateHud() {
     const rank = g.ranking();
     const myRank = rank.indexOf(p) + 1;
     const share = (p.tiles / g.landTotal) * 100;
-    $('rankTxt').textContent = p.alive ? `#${myRank} · ${share.toFixed(share < 10 ? 2 : 1)}%` : 'Eliminated';
+    $('rankTxt').textContent = p.alive ? `#${myRank} of ${rank.length}` : 'Eliminated';
+    $('landTxt').textContent = share.toFixed(share < 10 ? 2 : 1) + '% land';
     const leader = rank[0];
     $('ctrlMe').style.width = Math.min(100, share) + '%';
     $('ctrlLeader').style.width = leader ? Math.min(100, (leader.tiles / g.landTotal) * 100) + '%' : '0';
     $('ctrlMe').style.background = css(renderer.colors[state.me]);
-    $('ctrlSub').textContent = leader ? (leader === p ? `You lead · ${share.toFixed(1)}%` : `${leader.name} leads · ${((leader.tiles / g.landTotal) * 100).toFixed(1)}%`) : '';
+    $('ctrlMe').style.color = css(renderer.colors[state.me]);
+    $('ctrlSub').textContent = leader ? (leader === p ? `👑 You lead with ${share.toFixed(1)}%` : `👑 ${leader.name} leads with ${((leader.tiles / g.landTotal) * 100).toFixed(1)}%`) : '';
     $('goalTxt').textContent = `GOAL ${Math.round(WIN_SHARE * 100)}%`;
     if (!$('leaderboard').classList.contains('hidden')) renderBoard(rank);
   }
@@ -441,12 +570,18 @@ function updateHud() {
     const e = g.events[state.feedSeen++];
     if (g.tick - e.tick > 60) continue;
     const mine = e.pids.includes(state.me);
-    if (!(mine || e.kind === 'elim' || e.kind === 'nuke' || e.kind === 'win' || e.kind === 'info')) continue;
+    if (!(mine || e.kind === 'elim' || e.kind === 'nuke' || e.kind === 'win' || e.kind === 'info' || e.kind === 'betray')) continue;
     if (e.kind === 'elim' && !mine && g.players.length > 30 && Math.random() < 0.5) continue;
+    if (e.kind === 'allyReq' && e.pids[1] === state.me) continue; // shown as a request card
+    let cls = '';
+    if (e.kind === 'nuke') cls = 'nuke';
+    else if (e.kind === 'ally' || e.kind === 'allyReq' || e.kind === 'gold') cls = 'ally';
+    else if (mine) cls = e.pids[0] === state.me && e.kind !== 'elim' && e.kind !== 'betray' && e.kind !== 'allyNo' ? 'good' : 'bad';
+    if (e.kind === 'elim' && e.pids[1] === state.me) cls = 'good';
+    if (e.kind === 'betray' && e.pids[1] === state.me) cls = 'good';
     const d = document.createElement('div');
-    d.className = 'feed-item' + (e.kind === 'nuke' ? ' nuke' : mine ? (e.pids[0] === state.me && e.kind !== 'elim' ? ' good' : ' bad') : '');
-    if (e.kind === 'elim' && e.pids[1] === state.me) d.className = 'feed-item good';
-    d.textContent = e.text;
+    d.className = 'feed-item ' + cls;
+    d.innerHTML = `<span class="fi">${FEED_ICON[e.kind] || '•'}</span><span>${esc(e.text)}</span>`;
     const feed = $('feed');
     feed.prepend(d);
     while (feed.children.length > 5) feed.lastChild.remove();
@@ -458,7 +593,37 @@ function updateHud() {
     if (g.over) endScreen(g.winner === state.me);
     else if (!p.alive && g.tick > g.spawnTicks + 5 && !state.spectating) endScreen(false, true);
   }
+  if (state.ctx && g.tick % 5 === 0) renderCtx();
   updateTooltip();
+}
+
+// incoming alliance / gold requests
+function updateRequests() {
+  const g = state.game, box = $('requests');
+  const live = new Set();
+  for (const r of g.requests) {
+    if (r.to !== state.me) continue;
+    live.add(r.id);
+    let el = state.reqCards.get(r.id);
+    const from = g.players[r.from];
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'req-card ' + r.kind;
+      const gold = Math.floor(myPlayer().gold * GOLD_REQUEST_SHARE);
+      el.innerHTML = `<div class="rq-top"><span class="rq-ic">${r.kind === 'ally' ? '🤝' : '💰'}</span><span>${r.kind === 'ally'
+        ? `<b style="color:${css(renderer.colors[r.from])}">${esc(from.name)}</b> proposes an alliance`
+        : `Your ally <b style="color:${css(renderer.colors[r.from])}">${esc(from.name)}</b> asks for 10% of your gold <span class="rq-amt">(${fmt(gold)})</span>`}</span></div>
+        <div class="rq-btns"><button class="yes">${r.kind === 'ally' ? 'Accept' : 'Send gold'}</button><button class="no">Decline</button></div><div class="rq-bar"></div>`;
+      el.querySelector('.yes').onclick = () => { sendIntent({ t: 'answer', req: r.id, accept: true }); el.remove(); state.reqCards.delete(r.id); };
+      el.querySelector('.no').onclick = () => { sendIntent({ t: 'answer', req: r.id, accept: false }); el.remove(); state.reqCards.delete(r.id); };
+      box.prepend(el);
+      state.reqCards.set(r.id, el);
+    }
+    el.querySelector('.rq-bar').style.width = Math.max(0, 100 - ((g.tick - r.tick) / ALLY_REQUEST_TICKS) * 100) + '%';
+    const amt = el.querySelector('.rq-amt');
+    if (amt) amt.textContent = `(${fmt(Math.floor(myPlayer().gold * GOLD_REQUEST_SHARE))})`;
+  }
+  for (const [id, el] of state.reqCards) if (!live.has(id)) { el.remove(); state.reqCards.delete(id); }
 }
 
 function renderBoard(rank) {
@@ -467,14 +632,22 @@ function renderBoard(rank) {
   if (me.alive && !rows.includes(me)) rows = [...rows, me];
   $('lbBody').innerHTML = rows.map((p) => {
     const c = css(renderer.colors[p.id]);
-    const name = esc(p.name);
-    return `<tr class="${p.id === state.me ? 'me' : ''}"><td>${rank.indexOf(p) + 1}</td><td><span class="swatch" style="background:${c}"></span>${name}</td><td>${((p.tiles / g.landTotal) * 100).toFixed(1)}%</td><td>${fmt(p.troops)}</td><td>${fmt(p.gold)}</td></tr>`;
+    const ally = renderer.allies.has(p.id);
+    return `<tr data-id="${p.id}" class="${p.id === state.me ? 'me' : ally ? 'ally' : ''}"><td>${rank.indexOf(p) + 1}</td><td><span class="swatch" style="background:${c}"></span>${ally ? '🤝 ' : ''}${esc(p.name)}</td><td>${((p.tiles / g.landTotal) * 100).toFixed(1)}%</td><td>${fmt(p.troops)}</td><td>${fmt(p.gold)}</td></tr>`;
   }).join('');
 }
+$('lbBody').addEventListener('click', (e) => {
+  const tr = e.target.closest('tr[data-id]');
+  const g = state.game;
+  if (!tr || !g) return;
+  const p = g.players[+tr.dataset.id];
+  if (p && p.tiles) renderer.glideTo(p.sumX / p.tiles + 0.5, p.sumY / p.tiles + 0.5, Math.max(renderer.cam.z, Math.min(6, 140 / Math.sqrt(p.tiles + 1))));
+});
 
 function endScreen(won, eliminated) {
   const g = state.game, p = myPlayer();
   state.ended = true;
+  closeCtx();
   const winner = g.players[g.winner];
   const killer = p.killedBy ? g.players[p.killedBy] : null;
   const card = $('modalCard');
@@ -494,14 +667,21 @@ function endScreen(won, eliminated) {
 }
 
 // ------------------------------------------------------------------ tooltip & nuke info
+function placeAt(el, x, y) {
+  const r = el.getBoundingClientRect();
+  el.style.left = Math.max(8, Math.min(window.innerWidth - r.width - 8, x + 16)) + 'px';
+  el.style.top = Math.max(8, Math.min(window.innerHeight - r.height - 8, y + 16)) + 'px';
+}
+function nationTag(p) {
+  if (p.id === state.me) return '<span class="tag ally" style="background:rgba(245,165,36,.2);color:#ffd27a">You</span>';
+  if (renderer.allies.has(p.id)) return '<span class="tag ally">Ally</span>';
+  if (p.human && !p.left) return '<small>Player</small>';
+  return `<small>${DIFFICULTY[p.diff]?.name || ''} bot</small>`;
+}
+let tipKey = '';
 function updateTooltip() {
   const g = state.game, t = state.hoverTile, tip = $('tooltip'), ni = $('nukeInfo');
   const { x, y } = state.mouse;
-  const place = (el) => {
-    const r = el.getBoundingClientRect();
-    el.style.left = Math.min(window.innerWidth - r.width - 8, x + 16) + 'px';
-    el.style.top = Math.min(window.innerHeight - r.height - 8, y + 16) + 'px';
-  };
   if (state.build && NUKES[state.build] && t >= 0) {
     const me = myPlayer(), kind = state.build, R = NUKES[kind].radius, w = g.w;
     let tiles = 0, sams = 0;
@@ -514,51 +694,183 @@ function updateTooltip() {
       if (o && o !== state.me) tiles++;
     }
     for (const s of g.structs.values()) {
-      if (s.type !== 'sam' || s.owner === state.me) continue;
-      const dx = (s.tile % w) - cx, dy = Math.floor(s.tile / w) - cy;
-      if (dx * dx + dy * dy <= SAM_RADIUS * SAM_RADIUS) sams++;
+      if (s.type !== 'sam' || s.owner === state.me || g.allied(s.owner, state.me)) continue;
+      const dx = (s.tile % w) - cx, dy = Math.floor(s.tile / w) - cy, r = g.samRadius(s);
+      if (dx * dx + dy * dy <= r * r) sams++;
     }
     const tgt = g.owner[t] ? g.players[g.owner[t]] : null;
     const cost = g.costFor(me, kind);
     const ready = me.s.silo.some((s) => s.cooldown <= 0);
-    ni.innerHTML = `<div class="title">Launch ${UNITS_BUY[kind].name}</div>
+    const allyTgt = tgt && g.allied(tgt.id, state.me);
+    const betray = tgt && me.betray && me.betray.target === tgt.id && g.tick <= me.betray.until;
+    ni.innerHTML = `<div class="title">☢ Launch ${UNITS_BUY[kind].name}</div>
       <div class="row2"><span>Cost</span><span class="${me.gold < cost ? 'warn' : ''}">${fmt(cost)} gold</span></div>
       <div class="row2"><span>Blast radius</span><span>${R} tiles (${tiles} enemy land)</span></div>
       <div class="row2"><span>Target</span><span>${tgt ? esc(tgt.name) : 'Unclaimed'}</span></div>
       <div class="row2"><span>Air defense</span><span class="${sams ? 'warn' : ''}">${sams ? sams + ' SAM' + (sams > 1 ? 's cover' : ' covers') + ' this target' : 'None'}</span></div>
-      <div class="hint">${!me.s.silo.length ? '<span class="warn">Build a Missile Launcher first</span>' : !ready ? 'Launchers reloading…' : 'Click to launch · Right-click or Esc to cancel'}</div>`;
+      <div class="hint">${allyTgt ? '<span class="warn">This is your ally — break the alliance first</span>' : betray ? `<span class="warn">Betrayal! ${Math.round(BETRAYAL_LOSS * 100)}% of your troops will desert</span>` : !me.s.silo.length ? '<span class="warn">Build a Missile Launcher first</span>' : !ready ? 'Launchers reloading…' : 'Click to launch · Right-click or Esc to cancel'}</div>`;
     ni.classList.remove('hidden');
     tip.classList.add('hidden');
-    place(ni);
+    placeAt(ni, x, y);
     return;
   }
   ni.classList.add('hidden');
-  if (t < 0 || !g || state.build || state.dragging) { tip.classList.add('hidden'); return; }
+  if (t < 0 || !g || state.build || state.dragging || state.ctx || g.tick < g.spawnTicks) { tip.classList.add('hidden'); tipKey = ''; return; }
   const o = g.owner[t];
-  if (!o) { tip.classList.add('hidden'); return; }
+  if (!o) { tip.classList.add('hidden'); tipKey = ''; return; }
   const p = g.players[o];
-  tip.innerHTML = `<b style="color:${css(renderer.colors[o])}">${esc(p.name)}</b>${p.human ? ' <small>(player)</small>' : ''}
-    <div class="row2"><span>Troops</span><span>${fmt(p.troops)}</span></div>
-    <div class="row2"><span>Land</span><span>${((p.tiles / g.landTotal) * 100).toFixed(2)}%</span></div>
-    <div class="row2"><span>Gold</span><span>${fmt(p.gold)}</span></div>`;
+  const s = structNear(t, o);
+  const key = `${o}|${s ? s.tile + ':' + s.level : ''}|${g.tick}`;
+  if (key !== tipKey) {
+    tipKey = key;
+    tip.innerHTML = `<div class="tt-head"><span class="swatch" style="background:${css(renderer.colors[o])}"></span>${esc(p.name)} ${nationTag(p)}</div>
+      <div class="row2"><span>Troops</span><span>${fmt(p.troops)}</span></div>
+      <div class="row2"><span>Land</span><span>${((p.tiles / g.landTotal) * 100).toFixed(2)}%</span></div>
+      <div class="row2"><span>Gold</span><span>${fmt(p.gold)}</span></div>
+      ${s ? `<div class="row2"><span>${BUILDINGS[s.type].name}</span><span>Level ${s.level}</span></div>` : ''}
+      <div class="hint" style="color:#8a9ab0">${o === state.me ? (s ? 'Click to manage this building' : 'Right-click to build here') : 'Right-click for diplomacy'}</div>`;
+  }
   tip.classList.remove('hidden');
-  place(tip);
+  placeAt(tip, x, y);
 }
 
 let toastTimer = 0;
 function toast(msg, bad = true) {
   const el = $('toast');
   el.textContent = msg;
-  el.style.background = bad ? 'rgba(150,30,30,0.92)' : 'rgba(20,32,48,0.92)';
+  el.style.background = bad ? 'rgba(150,30,30,0.94)' : 'rgba(20,32,48,0.94)';
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
 }
 
+// ------------------------------------------------------------------ context menu (diplomacy / buildings)
+function openCtx(tile, sx, sy) {
+  const g = state.game, p = myPlayer();
+  if (!g || !p || tile < 0 || g.tick < g.spawnTicks || !p.alive) return closeCtx();
+  const o = g.owner[tile];
+  let c;
+  if (o === state.me) {
+    const s = structNear(tile, state.me);
+    c = s ? { kind: 'struct', tile: s.tile } : { kind: 'land', tile };
+  } else if (o) c = { kind: 'nation', id: o, tile };
+  else if (g.type[tile]) c = { kind: 'wild', tile };
+  else return closeCtx();
+  state.ctx = { ...c, sx, sy };
+  state.build = null;
+  for (const b of $('buildBar').children) b.classList.remove('sel');
+  renderCtx();
+}
+function closeCtx() {
+  state.ctx = null;
+  $('ctxMenu').classList.add('hidden');
+}
+function renderCtx() {
+  const g = state.game, p = myPlayer(), c = state.ctx, el = $('ctxMenu');
+  if (!c || !g || !p) return closeCtx();
+  let html = '';
+  if (c.kind === 'nation') {
+    const q = g.players[c.id];
+    if (!q.alive) return closeCtx();
+    const ally = g.allied(state.me, q.id);
+    const asked = g.pendingRequest('ally', state.me, q.id);
+    const theyAsked = g.pendingRequest('ally', q.id, state.me);
+    const betray = p.betray && p.betray.target === q.id && g.tick <= p.betray.until;
+    const al = ally ? g.alliances.get(g.pairKey(state.me, q.id)) : null;
+    const goldWait = al ? Math.max(0, GOLD_REQUEST_COOLDOWN - (g.tick - (al.goldAt[state.me] ?? -1e9))) : 0;
+    const goldPending = g.pendingRequest('gold', state.me, q.id);
+    const send = Math.floor(p.troops * state.ratio);
+    html = `<div class="cm-head"><div class="nation-badge" style="background:${css(renderer.colors[q.id])}">${esc((q.name[0] || '?').toUpperCase())}</div>
+      <div><div class="cm-title">${esc(q.name)} ${ally ? '<span class="tag ally">Ally</span>' : ''}</div><div class="cm-sub">${q.human && !q.left ? 'Human player' : (DIFFICULTY[q.diff]?.name || '') + ' nation'} · ${q.s.city.length} cities</div></div></div>
+      <div class="cm-stats"><div><b>${fmt(q.troops)}</b><span>Troops</span></div><div><b>${((q.tiles / g.landTotal) * 100).toFixed(1)}%</b><span>Land</span></div><div><b>${fmt(q.gold)}</b><span>Gold</span></div></div>
+      <div class="cm-actions">`;
+    if (!ally) {
+      html += `<button class="cm-btn primary" data-act="attack"><span class="cm-ic">⚔️</span>${betray ? 'Betray &amp; attack' : 'Attack'}<span class="cm-r">${fmt(send)}</span></button>`;
+      if (theyAsked) html += `<button class="cm-btn ally" data-act="acceptAlly"><span class="cm-ic">🤝</span>Accept their alliance</button>`;
+      else html += `<button class="cm-btn ally" data-act="ally" ${asked ? 'disabled' : ''}><span class="cm-ic">🤝</span>${asked ? 'Alliance requested…' : 'Request alliance'}</button>`;
+    } else {
+      html += `<button class="cm-btn" data-act="gold" ${goldWait || goldPending ? 'disabled' : ''}><span class="cm-ic">💰</span>Request 10% gold<span class="cm-r">${goldPending ? 'asked…' : goldWait ? Math.ceil(goldWait / 10) + 's' : '≈' + fmt(q.gold * GOLD_REQUEST_SHARE)}</span></button>`;
+      html += `<button class="cm-btn danger" data-act="unally"><span class="cm-ic">💔</span>Break alliance</button>`;
+    }
+    html += `<button class="cm-btn" data-act="view"><span class="cm-ic">🎯</span>Center view</button></div>`;
+    if (ally) html += `<div class="cm-note">Allies can't attack each other. If you break the alliance and attack within 30s, <b>${Math.round(BETRAYAL_LOSS * 100)}% of your troops desert to ${esc(q.name)}</b>.</div>`;
+    else if (betray) html += `<div class="cm-note warn">You broke your alliance ${Math.ceil((g.tick - (p.betray.until - 300)) / 10)}s ago. Attacking now hands ${Math.round(BETRAYAL_LOSS * 100)}% of your troops to them.</div>`;
+  } else if (c.kind === 'struct') {
+    const s = g.structs.get(c.tile);
+    if (!s || s.owner !== state.me) return closeCtx();
+    const B = BUILDINGS[s.type], cost = g.costFor(p, s.type), maxed = s.level >= MAX_LEVEL;
+    let stats = '';
+    if (s.type === 'city') stats = `+${fmt(CITY_TROOPS * s.level)} max troops`;
+    else if (s.type === 'factory') {
+      const net = g.railNetwork(state.me, s.tile).stations.length;
+      stats = `+${fmt(FACTORY_GOLD * 10 * s.level)} gold/s · rail reach ${g.railReach(s)} · ${net} station${net === 1 ? '' : 's'} linked · trains pay ${fmt(TRAIN_GOLD + TRAIN_GOLD_LEVEL * (s.level - 1))}`;
+    } else if (s.type === 'port') stats = `+${fmt(PORT_GOLD * 10 * s.level)} gold/s · trade ships ×${s.level}`;
+    else if (s.type === 'defense') stats = `×${(3 + (s.level - 1) * 0.75).toFixed(2)} defence within ${g.defenseRadius(s)} tiles`;
+    else if (s.type === 'sam') stats = `Range ${g.samRadius(s)} · reload ${(g.samCooldown(s) / 10).toFixed(1)}s`;
+    else if (s.type === 'silo') stats = `Reload ${(g.siloCooldown(s) / 10).toFixed(1)}s`;
+    const pips = Array.from({ length: MAX_LEVEL }, (_, i) => `<i class="${i < s.level ? 'on' : ''}"></i>`).join('');
+    html = `<div class="cm-head"><img src="${iconDataURL(s.type, 64)}" width="36" height="36" alt=""><div><div class="cm-title">${B.name} · Level ${s.level}</div><div class="cm-sub">${esc(B.desc)}</div></div></div>
+      <div class="lvl-pips">${pips}</div>
+      <div class="cm-note" style="margin:0 0 10px">${stats}</div>
+      <div class="cm-actions"><button class="cm-btn primary" style="background:rgba(245,165,36,.18)" data-act="upgrade" ${maxed || p.gold < cost ? 'disabled' : ''}><span class="cm-ic">⬆️</span>${maxed ? 'Max level' : 'Upgrade to level ' + (s.level + 1)}<span class="cm-r">${maxed ? '' : fmt(cost)}</span></button></div>
+      <div class="cm-note">An upgrade costs the same as building another ${B.name.toLowerCase()}.</div>`;
+  } else if (c.kind === 'land') {
+    html = `<div class="cm-head"><div class="nation-badge" style="background:${css(renderer.colors[state.me])}">${esc((p.name[0] || '?').toUpperCase())}</div><div><div class="cm-title">Build here</div><div class="cm-sub">Your territory</div></div></div><div class="cm-build">`;
+    for (const [id, B] of Object.entries(BUILDINGS)) {
+      const err = g.canBuild(p, id, c.tile);
+      html += `<button data-build="${id}" ${err ? `disabled title="${esc(err)}"` : ''}><img src="${iconDataURL(id, 56)}" alt="">${B.name.split(' ')[0]}<span class="c">${fmt(g.costFor(p, id))}</span></button>`;
+    }
+    html += '</div>';
+  } else if (c.kind === 'wild') {
+    html = `<div class="cm-head"><div><div class="cm-title">Unclaimed land</div><div class="cm-sub">No one owns this yet</div></div></div>
+      <div class="cm-actions"><button class="cm-btn primary" data-act="attack"><span class="cm-ic">🚩</span>Expand here<span class="cm-r">${fmt(p.troops * state.ratio)}</span></button></div>`;
+  }
+  el.innerHTML = html;
+  el.classList.remove('hidden');
+  const r = el.getBoundingClientRect();
+  el.style.left = Math.max(8, Math.min(window.innerWidth - r.width - 8, c.sx + 12)) + 'px';
+  el.style.top = Math.max(8, Math.min(window.innerHeight - r.height - 8, c.sy - 20)) + 'px';
+}
+$('ctxMenu').addEventListener('click', (e) => {
+  const g = state.game, p = myPlayer(), c = state.ctx;
+  if (!g || !c) return;
+  const bb = e.target.closest('[data-build]');
+  if (bb && !bb.disabled) { sendIntent({ t: 'build', kind: bb.dataset.build, tile: c.tile }); closeCtx(); return; }
+  const b = e.target.closest('[data-act]');
+  if (!b || b.disabled) return;
+  const act = b.dataset.act;
+  if (act === 'attack') { doAttack(c.tile); closeCtx(); }
+  else if (act === 'ally') { sendIntent({ t: 'ally', target: c.id }); toast(`Alliance request sent to ${g.players[c.id].name}`, false); setTimeout(renderCtx, 250); }
+  else if (act === 'acceptAlly') { const r = g.pendingRequest('ally', c.id, state.me); if (r) sendIntent({ t: 'answer', req: r.id, accept: true }); closeCtx(); }
+  else if (act === 'gold') { sendIntent({ t: 'gold', target: c.id }); toast(`Asked ${g.players[c.id].name} for gold`, false); setTimeout(renderCtx, 250); }
+  else if (act === 'unally') {
+    if (b.dataset.confirm) { sendIntent({ t: 'unally', target: c.id }); closeCtx(); }
+    else { b.dataset.confirm = '1'; b.innerHTML = '<span class="cm-ic">⚠️</span>Click again to confirm'; }
+  } else if (act === 'view') { const q = g.players[c.id]; if (q.tiles) renderer.glideTo(q.sumX / q.tiles + 0.5, q.sumY / q.tiles + 0.5); closeCtx(); }
+  else if (act === 'upgrade') {
+    const err = g.canUpgrade(p, c.tile);
+    if (err) toast(err); else sendIntent({ t: 'upgrade', tile: c.tile });
+    setTimeout(renderCtx, 200);
+  }
+});
+document.addEventListener('pointerdown', (e) => {
+  if (state.ctx && !e.target.closest('#ctxMenu') && e.target !== canvas) closeCtx();
+});
+
 // ------------------------------------------------------------------ input
-function clickTile(t, shift) {
+function doAttack(t) {
+  const g = state.game, p = myPlayer();
+  const o = g.owner[t];
+  if (o && g.allied(state.me, o)) return toast(`${g.players[o].name} is your ally — break the alliance first`);
+  if (p.troops * state.ratio < 1) return toast('Not enough troops');
+  if (!g.bordersPlayer(p, o) && p.boats >= 3) return toast('Maximum 3 boats at sea');
+  sendIntent({ t: 'attack', tile: t, ratio: state.ratio });
+}
+
+function clickTile(t, shift, sx, sy) {
   const g = state.game, p = myPlayer();
   if (!g || !p || t < 0) return;
+  if (state.ctx) { closeCtx(); return; }
   if (g.tick < g.spawnTicks) {
     if (!g.type[t]) return;
     if (g.owner[t] && g.owner[t] !== state.me) return toast('That land is already taken');
@@ -572,15 +884,23 @@ function clickTile(t, shift) {
       if (!p.s.silo.length) return toast('You need a Missile Launcher');
       if (p.gold < g.costFor(p, kind)) return toast('Not enough gold');
       if (!p.s.silo.some((s) => s.cooldown <= 0)) return toast('Missile launchers are reloading');
+      if (g.owner[t] && g.allied(state.me, g.owner[t])) return toast("You can't nuke an ally");
       sendIntent({ t: 'nuke', kind, tile: t });
     } else if (kind === 'battleship') {
       if (!p.s.port.length) return toast('You need a Port first');
       if (p.gold < g.costFor(p, kind)) return toast('Not enough gold');
       sendIntent({ t: 'build', kind, tile: t });
     } else {
-      const err = g.canBuild(p, kind, t);
-      if (err) return toast(err);
-      sendIntent({ t: 'build', kind, tile: t });
+      const up = upgradeTarget();
+      if (up) {
+        const err = g.canUpgrade(p, up.tile);
+        if (err) return toast(err);
+        sendIntent({ t: 'upgrade', tile: up.tile });
+      } else {
+        const err = g.canBuild(p, kind, t);
+        if (err) return toast(err);
+        sendIntent({ t: 'build', kind, tile: t });
+      }
     }
     if (!shift) selectBuild(kind);
     return;
@@ -595,10 +915,13 @@ function clickTile(t, shift) {
   }
   state.selectedShip = null; renderer.selected = null;
   if (!g.type[t]) return;
-  if (g.owner[t] === state.me) return;
-  if (p.troops * state.ratio < 1) return toast('Not enough troops');
-  if (!g.bordersPlayer(p, g.owner[t]) && p.boats >= 3) return toast('Maximum 3 boats at sea');
-  sendIntent({ t: 'attack', tile: t, ratio: state.ratio });
+  const o = g.owner[t];
+  if (o === state.me) {
+    if (structNear(t, state.me)) openCtx(t, sx, sy);
+    return;
+  }
+  if (o && g.allied(state.me, o)) { openCtx(t, sx, sy); return; }
+  doAttack(t);
 }
 
 function shipAt(t) {
@@ -614,13 +937,24 @@ function shipAt(t) {
 }
 
 const pointers = new Map();
-let pinchDist = 0, downAt = null, dragVel = { x: 0, y: 0, t: 0 };
+let pinchDist = 0, downAt = null, dragVel = { x: 0, y: 0, t: 0 }, longPress = 0;
 canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   renderer.stopCamera();
-  if (pointers.size === 1) { downAt = { x: e.clientX, y: e.clientY, button: e.button, time: performance.now() }; state.dragging = false; dragVel = { x: 0, y: 0, t: performance.now() }; }
-  if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinchDist = Math.hypot(a.x - b.x, a.y - b.y); downAt = null; }
+  if (document.activeElement === chatInput) chatInput.blur();
+  if (pointers.size === 1) {
+    downAt = { x: e.clientX, y: e.clientY, button: e.button, time: performance.now() };
+    state.dragging = false;
+    dragVel = { x: 0, y: 0, t: performance.now() };
+    clearTimeout(longPress);
+    if (e.pointerType !== 'mouse') {
+      longPress = setTimeout(() => {
+        if (downAt && !state.dragging && pointers.size === 1) { openCtx(renderer.tileAt(downAt.x, downAt.y), downAt.x, downAt.y); downAt = null; }
+      }, 520);
+    }
+  }
+  if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinchDist = Math.hypot(a.x - b.x, a.y - b.y); downAt = null; clearTimeout(longPress); }
 });
 canvas.addEventListener('pointermove', (e) => {
   state.mouse = { x: e.clientX, y: e.clientY };
@@ -636,9 +970,10 @@ canvas.addEventListener('pointermove', (e) => {
     return;
   }
   const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
-  if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 6) state.dragging = true;
+  if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 6) { state.dragging = true; clearTimeout(longPress); }
   if (state.dragging) {
     renderer.pan(dx, dy);
+    if (state.ctx) closeCtx();
     const tnow = performance.now(), ddt = Math.max(1, tnow - dragVel.t);
     const k = Math.min(1, ddt / 60);
     dragVel = { x: dragVel.x * (1 - k) + (dx / ddt) * 1000 * k, y: dragVel.y * (1 - k) + (dy / ddt) * 1000 * k, t: tnow };
@@ -647,30 +982,48 @@ canvas.addEventListener('pointermove', (e) => {
 });
 const endPointer = (e) => {
   const had = pointers.delete(e.pointerId);
+  clearTimeout(longPress);
   if (!had) return;
-  if (downAt && !state.dragging && pointers.size === 0) {
-    if (downAt.button === 2) { cancelModes(); }
-    else if (state.mode === 'game') clickTile(renderer.tileAt(e.clientX, e.clientY), e.shiftKey);
+  if (downAt && !state.dragging && pointers.size === 0 && state.mode === 'game') {
+    const t = renderer.tileAt(e.clientX, e.clientY);
+    if (downAt.button === 2) {
+      if (state.build || state.selectedShip != null) cancelModes();
+      else openCtx(t, e.clientX, e.clientY);
+    } else clickTile(t, e.shiftKey, e.clientX, e.clientY);
   }
   if (state.dragging && pointers.size === 0 && performance.now() - dragVel.t < 80 && Math.hypot(dragVel.x, dragVel.y) > 150) renderer.vel = { x: dragVel.x, y: dragVel.y };
   if (pointers.size === 0) { downAt = null; setTimeout(() => (state.dragging = false), 0); }
 };
 canvas.addEventListener('pointerup', endPointer);
-canvas.addEventListener('pointercancel', (e) => { pointers.delete(e.pointerId); downAt = null; });
+canvas.addEventListener('pointercancel', (e) => { pointers.delete(e.pointerId); downAt = null; clearTimeout(longPress); });
 canvas.addEventListener('pointerleave', () => { state.hoverTile = -1; });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
+  if (state.ctx) closeCtx();
   renderer.smoothZoom(e.clientX, e.clientY, Math.exp(-Math.max(-300, Math.min(300, e.deltaY)) * 0.0022));
 }, { passive: false });
+
+// minimap: click / drag to move the camera
+const mini = $('minimap');
+mini.width = 420; mini.height = 210;
+const miniMove = (e) => {
+  if (!renderer.map) return;
+  const r = mini.getBoundingClientRect();
+  renderer.glideTo(((e.clientX - r.left) / r.width) * renderer.map.w, ((e.clientY - r.top) / r.height) * renderer.map.h);
+};
+mini.addEventListener('pointerdown', (e) => { mini.setPointerCapture(e.pointerId); miniMove(e); });
+mini.addEventListener('pointermove', (e) => { if (e.buttons) miniMove(e); });
 
 function cancelModes() {
   if (state.build) selectBuild(state.build);
   state.selectedShip = null; renderer.selected = null;
+  closeCtx();
 }
 
 window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT') return;
+  if (e.key === 'Enter' && state.net && state.mode !== 'menu') { e.preventDefault(); chatInput.focus(); return; }
   if (state.mode !== 'game') return;
   const k = e.key.toLowerCase();
   const item = ITEMS.find((i) => i.key === k);
@@ -693,6 +1046,7 @@ function centerOnMe() {
 }
 function toggleBoard() {
   $('leaderboard').classList.toggle('hidden');
+  $('btnBoard').classList.toggle('on', !$('leaderboard').classList.contains('hidden'));
   state.dirtyRank = true;
 }
 

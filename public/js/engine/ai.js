@@ -40,8 +40,51 @@ function tryBuild(g, p, D, enemies) {
   if (!wants.length) return;
   const type = wants[g.rng.int(wants.length)];
   if (p.gold < g.costFor(p, type)) return;
+  // upgrade an existing building half of the time (same cost as a new one)
+  if (s[type].length && g.rng.next() < 0.5) {
+    const b = s[type][g.rng.int(s[type].length)];
+    if (g.upgrade(p, b.tile)) return;
+  }
   const t = pickBuildTile(g, p, type);
   if (t >= 0) g.build(p, type, t);
+}
+
+// ---- diplomacy -------------------------------------------------------------
+const ALLY_ACCEPT = { easy: 0.7, medium: 0.5, hard: 0.35, insane: 0.2 };
+
+export function botAnswerAlliance(g, bot, from) {
+  if (bot.lastAttacker === from.id && g.tick - from.lastAttackTick < 600) return false; // recently attacked us
+  if (g.alliesOf(bot.id).length >= 3) return false;
+  let chance = ALLY_ACCEPT[bot.diff] ?? 0.5;
+  if (from.troops > bot.troops * 1.5) chance += 0.25;      // fear of a stronger neighbour
+  if (from.troops < bot.troops * 0.4) chance -= 0.2;       // not worth it
+  return g.rng.next() < chance;
+}
+
+export function botAnswerGold(g, bot, from) {
+  return bot.gold >= 1000 && g.rng.next() < (bot.diff === 'insane' ? 0.5 : 0.85);
+}
+
+function diplomacy(g, p, enemies) {
+  // ask a much stronger neighbour for peace now and then
+  if (g.rng.next() < 0.04) {
+    for (const id of enemies.keys()) {
+      const q = g.players[id];
+      if (q.troops > p.troops * 1.6 && !g.allied(p.id, id) && !g.pendingRequest('ally', p.id, id) && g.tick - ((p.askedAt || (p.askedAt = {}))[id] ?? -1e9) > 900) {
+        p.askedAt[id] = g.tick;
+        g.requestAlliance(p, id);
+        break;
+      }
+    }
+  }
+  // occasionally ask allies for gold
+  if (g.rng.next() < 0.01) {
+    const allies = g.alliesOf(p.id);
+    if (allies.length) g.requestGold(p, allies[g.rng.int(allies.length)]);
+  }
+  // answer pending requests from players (bots answer straight away, but a human
+  // who left the game is now a bot and may still have requests waiting)
+  for (const r of g.requests) if (r.to === p.id) { g.answerRequest(p, r.id, r.kind === 'ally' ? botAnswerAlliance(g, p, g.players[r.from]) : botAnswerGold(g, p, g.players[r.from])); break; }
 }
 
 function tryNuke(g, p, D, enemyIds) {
@@ -52,7 +95,7 @@ function tryNuke(g, p, D, enemyIds) {
   let target = null;
   for (const id of enemyIds) { const q = g.players[id]; if (q.alive && (!target || q.tiles > target.tiles)) target = q; }
   const leader = g.ranking()[0];
-  if (leader && leader.id !== p.id && leader.tiles > g.landTotal * 0.12 && (!target || leader.tiles > target.tiles * 2)) target = leader;
+  if (leader && leader.id !== p.id && !g.allied(p.id, leader.id) && leader.tiles > g.landTotal * 0.12 && (!target || leader.tiles > target.tiles * 2)) target = leader;
   if (!target || target.tiles < 400) return;
   // aim at a structure if possible, otherwise at the heartland
   const all = [...target.s.city, ...target.s.factory, ...target.s.silo];
@@ -80,10 +123,11 @@ export function botThink(g, p) {
       const o = O[j];
       if (o === p.id) continue;
       if (o === 0) freeTile = j;
-      else enemies.set(o, j);
+      else if (!g.allied(p.id, o)) enemies.set(o, j);
     }
   }
 
+  diplomacy(g, p, enemies);
   if (rng.next() < D.buildChance * 0.6) tryBuild(g, p, D, enemies.size > 0);
   if (rng.next() < 0.25) tryNuke(g, p, D, [...enemies.keys()]);
   if (D.warships && p.s.port.length && p.battleships < 1 + p.tiles / 6000 && p.gold > g.costFor(p, 'battleship') * 2 && rng.next() < 0.1) {
@@ -126,7 +170,7 @@ export function botThink(g, p) {
       const t = rng.int(g.n);
       if (!T[t] || O[t] === p.id) continue;
       const o = O[t];
-      if (o && g.players[o].troops > p.troops * D.ratio * 0.8) continue;
+      if (o && (g.allied(p.id, o) || g.players[o].troops > p.troops * D.ratio * 0.8)) continue;
       const dx = (t % w) - p.sumX / p.tiles, dy = ((t / w) | 0) - p.sumY / p.tiles;
       if (dx * dx + dy * dy > 220 * 220) continue;
       if (g.launchBoat(p, t, Math.floor(p.troops * D.ratio))) return;

@@ -48,6 +48,25 @@ const glyphs = {
     c.lineWidth = 0.1;
     for (let k = 0; k < 3; k++) { c.save(); c.rotate((k * Math.PI) / 3); c.beginPath(); c.ellipse(0, 0, 0.68, 0.25, 0, 0, Math.PI * 2); c.stroke(); c.restore(); }
   },
+  ally(c) {
+    c.lineWidth = 0.14; c.lineCap = 'round'; c.lineJoin = 'round';
+    c.beginPath(); c.moveTo(-0.7, -0.1); c.lineTo(-0.35, -0.35); c.lineTo(0, -0.2); c.lineTo(0.35, -0.35); c.lineTo(0.7, -0.1); c.stroke();
+    c.beginPath(); c.moveTo(-0.5, 0); c.lineTo(-0.1, 0.4); c.quadraticCurveTo(0, 0.5, 0.1, 0.4); c.lineTo(0.5, 0); c.stroke();
+    c.beginPath(); c.moveTo(-0.02, -0.2); c.lineTo(-0.3, 0.05); c.quadraticCurveTo(-0.15, 0.2, 0.05, 0.02); c.lineTo(0.3, 0.25); c.stroke();
+  },
+  chat(c) {
+    c.beginPath();
+    c.moveTo(-0.6, -0.45); c.lineTo(0.6, -0.45); c.quadraticCurveTo(0.7, -0.45, 0.7, -0.35); c.lineTo(0.7, 0.2);
+    c.quadraticCurveTo(0.7, 0.3, 0.6, 0.3); c.lineTo(-0.1, 0.3); c.lineTo(-0.4, 0.6); c.lineTo(-0.4, 0.3); c.lineTo(-0.6, 0.3);
+    c.quadraticCurveTo(-0.7, 0.3, -0.7, 0.2); c.lineTo(-0.7, -0.35); c.quadraticCurveTo(-0.7, -0.45, -0.6, -0.45); c.fill();
+  },
+  train(c) {
+    c.fillRect(-0.6, -0.45, 0.75, 0.6);
+    c.fillRect(0.15, -0.2, 0.45, 0.35);
+    c.fillRect(-0.45, -0.65, 0.2, 0.22);
+    c.beginPath(); c.arc(-0.35, 0.35, 0.16, 0, Math.PI * 2); c.arc(0.05, 0.35, 0.16, 0, Math.PI * 2); c.arc(0.42, 0.35, 0.16, 0, Math.PI * 2); c.fill();
+    c.fillRect(-0.75, 0.55, 1.5, 0.08);
+  },
   hydrogen(c) {
     c.beginPath(); c.arc(0, -0.25, 0.42, Math.PI, 0); c.lineTo(0.15, -0.2); c.lineTo(0.2, 0.62); c.lineTo(-0.2, 0.62); c.lineTo(-0.15, -0.2); c.closePath(); c.fill();
     c.fillRect(-0.45, 0.55, 0.9, 0.12);
