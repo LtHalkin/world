@@ -42,8 +42,10 @@ export class SeaSearch {
     return best;
   }
 
-  // expand up to `budget` nodes; returns true once finished (this.result = path or null)
+  // expand up to `budget` nodes; returns true once finished (this.result = path or null).
+  // this.spent says how many nodes this call used.
   run(budget) {
+    this.spent = 0;
     if (!this.active) return true;
     const g = this.g, w = g.w, h = g.h, T = g.type, M = this.M, P = this.P, G = this.G, H = this.H, st = this.st, isGoal = this.isGoal;
     while (H.size && this.left > 0 && budget > 0) {
@@ -56,7 +58,7 @@ export class SeaSearch {
         this.active = false;
         return true;
       }
-      this.left--; budget--;
+      this.left--; budget--; this.spent++;
       const x = c % w, y = (c / w) | 0;
       for (let dy = -1; dy <= 1; dy++) {
         const yy = y + dy;

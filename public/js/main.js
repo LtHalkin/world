@@ -449,7 +449,7 @@ const RATIOS = [0.1, 0.25, 0.35, 0.5, 0.75, 1];
 const EFFECT = {
   city: (lv) => `+${fmt(CITY_TROOPS)} max troops per level · you have ${lv} level${lv === 1 ? '' : 's'}`,
   factory: (lv) => `+${fmt(FACTORY_GOLD * 10)} gold/s per level and railways · trains pay ${fmt(TRAIN_GOLD)} +${fmt(TRAIN_GOLD_LEVEL)} per upgrade`,
-  port: () => `+${fmt(PORT_GOLD * 10)} gold/s, trade ships, battleships · upgrades send ships faster`,
+  port: () => `+${fmt(PORT_GOLD * 10)} gold/s · upgrades send trade ships more often`,
   defense: () => 'Triples defence in its radius · upgrades widen and strengthen it',
   sam: () => `Shoots down missiles within its radius · level N stops N missiles every 15s · upgrades add range`,
   silo: () => `Launches missiles within its range · level N fires N missiles every 15s · upgrades add range`,

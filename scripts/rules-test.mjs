@@ -1,4 +1,5 @@
-// Rule checks: alliances, gold requests, betrayal, upgrades and railways.
+// Rule checks: alliances, gold requests, betrayal, upgrades, railways, air defense,
+// missile launchers and trade between ports.
 import fs from 'node:fs';
 import { Game } from '../public/js/engine/game.js';
 const meta = JSON.parse(fs.readFileSync('public/map.json', 'utf8'));
@@ -157,6 +158,34 @@ ok(g.costFor(A, 'city') > c1, 'next cost scales with levels');
   ok(!fire(100), 'L2 third launch waits for reload');
   A4.gold = 1e10; g4.upgrade(A4, siloT);
   ok(fire(100), 'upgrade to L3 adds a launch in the same window');
+}
+// ---- ports ship to other ports, including the same nation's own ports (paid once)
+{
+  const g5 = new Game(map, { seed: 11, humans: [{ name: 'A' }, { name: 'B' }], nations: 0, difficulty: 'easy', duration: 20, spawnSeconds: 1 });
+  const w = g5.w, main = g5.mainSea;
+  const onMain = (t) => g5.coastal[t] && g5.type[t] && g5.seasOf(t).includes(main);
+  const a = [...Array(g5.n).keys()].find((t) => onMain(t) && (t % w) > 400 && (t % w) < 600 && ((t / w) | 0) > 120);
+  const b = [...Array(g5.n).keys()].find((t) => onMain(t) && Math.abs((t % w) - (a % w)) + Math.abs(((t / w) | 0) - ((a / w) | 0)) > 40 && Math.abs((t % w) - (a % w)) < 80 && Math.abs(((t / w) | 0) - ((a / w) | 0)) < 80);
+  g5.applyIntent(1, { t: 'spawn', tile: a });
+  g5.applyIntent(2, { t: 'spawn', tile: [...Array(g5.n).keys()].find((t) => g5.type[t] && (t % w) > 800 && ((t / w) | 0) > 150) }); // far away, no ports
+  for (let i = 0; i < 15; i++) g5.step();
+  const P = g5.players[1];
+  g5.conquer(a, 1); g5.conquer(b, 1);
+  P.gold = 1e9;
+  ok(g5.build(P, 'port', a) && g5.build(P, 'port', b), 'two ports on the same sea');
+  let ship = null;
+  for (let i = 0; i < 700 && !ship; i++) { g5.step(); ship = g5.units.find((u) => u.type === 'trade'); }
+  ok(ship && ship.owner === 1 && ship.dest === 1 && (ship.destTile === a || ship.destTile === b), 'a port sends a trade ship to its own other port');
+  if (ship) {
+    let prev = P.gold, inc = 0, paid = -1;
+    for (let i = 0; i < 2000 && !ship.dead; i++) {
+      g5.units = g5.units.filter((u) => u.type !== 'trade' || u === ship); // follow this one ship
+      prev = P.gold; g5.step();
+      if (!ship.dead) inc = P.gold - prev; else paid = P.gold - prev - inc;
+    }
+    const expect = 4000 + ship.path.length * 70;
+    ok(Math.abs(paid - expect) < 1, `domestic trade pays once (${Math.round(paid)} vs ${expect})`);
+  }
 }
 if (failed) { console.log(failed + ' FAILED'); process.exit(1); }
 console.log('all rules OK');

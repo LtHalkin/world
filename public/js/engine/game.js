@@ -12,7 +12,8 @@ import { botThink, botAnswerAlliance, botAnswerGold } from './ai.js';
 // and shared by every game on it (see Game.prepareMap).
 const LANDMARKS = new WeakMap();
 const MAX_TRADE_SHIPS = 90;
-const TRADE_SEARCH_BUDGET = 2500;   // sea tiles explored per tick for a new trade route
+const TRADE_SEARCH_BUDGET = 2500;   // sea tiles explored per tick for new trade routes
+const MAX_TRADE_JOBS = 32;          // trade routes waiting to be searched
 const SEA_LANDMARKS = 10;
 const FAR = 65535;
 
@@ -59,6 +60,8 @@ export class Game {
     this.queue = new Int32Array(n);
     this.parent = new Int32Array(n);
     this.pathCache = new Map();
+    this.tradeJobs = [];          // queued trade-route searches { key, a, b }
+    this.tradeJob = null;         // the one being searched
     this.gScore = new Int32Array(n);
     this.heap = new Heap(4096);
     this.alliances = new Map();   // pairKey -> { a, b, since, goldAt: {} }
@@ -678,9 +681,10 @@ export class Game {
   }
 
   // Trade routes depend only on the (fixed) terrain, so caching them never changes
-  // results. Returns the route, null (no route) or undefined (still being searched:
-  // long routes are found a slice per tick by stepTradeJob, so they never cause a spike).
-  tradePath(a, b, job) {
+  // results. Returns the route, null (no route) or undefined (not known yet: the request
+  // is queued and the route is found a slice per tick by stepTradeJobs, so a long search
+  // never causes a spike; the ship sets sail as soon as it is found).
+  tradePath(a, b) {
     const key = a * 1000003 + b, cache = this.pathCache;
     let path = cache.get(key);
     if (path !== undefined) { cache.delete(key); cache.set(key, path); return path; } // keep recently used
@@ -688,11 +692,8 @@ export class Game {
     if (back !== undefined) path = back && back.slice().reverse(); // same route, sailed the other way
     else if (!this.shareSea(a, b)) path = null;
     else {
-      if (this.tradeJob) return undefined; // one search at a time; this port tries again later
-      const targets = this.waterNeighbors(b), w = this.w, gt = targets[0];
-      const search = this.tradeSearch || (this.tradeSearch = new SeaSearch(this, false));
-      search.begin(this.waterNeighbors(a), (c) => targets.includes(c), gt % w, (gt / w) | 0);
-      this.tradeJob = { key, a, b, ...job };
+      const Q = this.tradeJobs;
+      if (Q.length < MAX_TRADE_JOBS && !Q.some((j) => j.key === key)) Q.push({ key, a, b });
       return undefined;
     }
     this.cacheRoute(key, path);
@@ -703,23 +704,40 @@ export class Game {
     if (cache.size >= 4000) cache.delete(cache.keys().next().value);
     cache.set(key, path);
   }
-  // advance the pending trade-route search by a fixed amount of work (not time, so all
-  // clients stay in step); when it is found, the ship that asked for it sets sail
-  stepTradeJob() {
-    const job = this.tradeJob;
-    if (!job || !this.tradeSearch.run(TRADE_SEARCH_BUDGET)) return;
-    this.tradeJob = null;
-    const found = this.tradeSearch.result, path = found && found.length > 1 ? Int32Array.from(found) : null;
-    this.cacheRoute(job.key, path);
-    if (path) this.sendTrade(job.a, job.b, path);
+  // Work through queued trade-route searches with a fixed amount of work per tick
+  // (counted in tiles, not time, so every client stays in step). Each found route is
+  // cached and its ship sets sail.
+  stepTradeJobs() {
+    const Q = this.tradeJobs;
+    let budget = TRADE_SEARCH_BUDGET;
+    while (budget > 0 && (this.tradeJob || Q.length)) {
+      const search = this.tradeSearch || (this.tradeSearch = new SeaSearch(this, false));
+      if (!this.tradeJob) {
+        const job = Q.shift(), from = this.structs.get(job.a), to = this.structs.get(job.b);
+        if (!from || !to || from.type !== 'port' || to.type !== 'port') continue; // port gone
+        const targets = this.waterNeighbors(job.b), w = this.w, gt = targets[0];
+        search.begin(this.waterNeighbors(job.a), (c) => targets.includes(c), gt % w, (gt / w) | 0);
+        this.tradeJob = job;
+      }
+      const done = search.run(budget);
+      budget -= search.spent;
+      if (!done) break;
+      const job = this.tradeJob, found = search.result;
+      this.tradeJob = null;
+      const path = found && found.length > 1 ? Int32Array.from(found) : null;
+      this.cacheRoute(job.key, path);
+      if (path) this.sendTrade(job.a, job.b, path);
+    }
   }
+  // a trade ship from port a to port b (another nation's, or another of our own)
   sendTrade(a, b, path) {
     const from = this.structs.get(a), to = this.structs.get(b);
-    if (!from || !to || from.type !== 'port' || to.type !== 'port' || from.owner === to.owner) return;
+    if (!from || !to || from.type !== 'port' || to.type !== 'port' || a === b) return false;
     let count = 0;
     for (const u of this.units) if (u.type === 'trade') count++;
-    if (count >= MAX_TRADE_SHIPS) return;
+    if (count >= MAX_TRADE_SHIPS) return false;
     this.units.push({ id: this.nextId++, type: 'trade', owner: from.owner, dest: to.owner, destTile: b, path, pi: 0 });
+    return true;
   }
 
   // ------------------------------------------------------------------ structures
@@ -1030,9 +1048,11 @@ export class Game {
         if (u.pi >= u.path.length - 1) {
           u.dead = true;
           const a = this.players[u.owner], b = this.players[u.dest];
-          const gold = Math.floor((4000 + u.path.length * 70) * (this.allied(u.owner, u.dest) ? 1.5 : 1));
+          // trade with another nation pays both sides (more with an ally); shipping
+          // between your own ports pays you once
+          const gold = Math.floor((4000 + u.path.length * 70) * (u.dest !== u.owner && this.allied(u.owner, u.dest) ? 1.5 : 1));
           if (a.alive) a.gold += gold;
-          if (b && b.alive && this.owner[u.destTile] === u.dest) b.gold += gold;
+          if (u.dest !== u.owner && b && b.alive && this.owner[u.destTile] === u.dest) b.gold += gold;
           this.fx.push({ kind: 'gold', tile: u.path[u.path.length - 1], amount: gold, owner: u.owner });
         }
       } else if (u.type === 'train') {
@@ -1116,7 +1136,7 @@ export class Game {
 
   stepStructures() {
     if (this.railDirty.size) this.rebuildRails();
-    this.stepTradeJob();
+    this.stepTradeJobs();
     let tradeCount = 0, trainCount = null;
     for (const u of this.units) if (u.type === 'trade') tradeCount++;
     let allPorts = null;
@@ -1135,13 +1155,13 @@ export class Game {
       s.timer = 0;
       if (tradeCount >= MAX_TRADE_SHIPS) continue;
       if (!allPorts) allPorts = [...this.structs.values()].filter((x) => x.type === 'port');
-      const others = allPorts.filter((x) => x.owner !== s.owner && this.shareSea(s.tile, x.tile));
+      // any other port on the same sea: another nation's, or one of our own
+      const others = allPorts.filter((x) => x !== s && this.shareSea(s.tile, x.tile));
       if (!others.length) continue;
       const dst = others[this.rng.int(others.length)];
       const path = this.tradePath(s.tile, dst.tile);
-      if (!path || path.length < 2) continue; // no route, or it is still being searched
-      this.units.push({ id: this.nextId++, type: 'trade', owner: s.owner, dest: dst.owner, destTile: dst.tile, path, pi: 0 });
-      tradeCount++;
+      if (!path) continue; // no sea route, or queued: the ship sails once it is found
+      if (this.sendTrade(s.tile, dst.tile, path)) tradeCount++;
     }
   }
 

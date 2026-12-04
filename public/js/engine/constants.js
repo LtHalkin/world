@@ -19,7 +19,7 @@ export const DIFFICULTY = {
 export const BUILDINGS = {
   city:     { name: 'City',          key: '1', base: 125000, max: 1000000, desc: '+250K max troops' },
   factory:  { name: 'Factory',       key: '2', base: 125000, max: 1000000, desc: '+2K gold/s · railway links nearby cities & ports' },
-  port:     { name: 'Port',          key: '3', base: 125000, max: 1000000, desc: 'Trade ships & battleships. Coast only' },
+  port:     { name: 'Port',          key: '3', base: 125000, max: 1000000, desc: 'Sends trade ships to other ports, yours too. Builds battleships. Coast only' },
   defense:  { name: 'Defense Tower', key: '4', base: 50000,  max: 250000,  desc: 'Triples defence nearby' },
   sam:      { name: 'Air Defense',   key: '5', base: 1500000, max: 3000000, desc: 'Shoots down missiles nearby · +1 per 15s and more range each level' },
   silo:     { name: 'Missile Launcher', key: '6', base: 1000000, max: 1000000, desc: 'Launches missiles in range · +1 per 15s and more range each level' },
