@@ -24,7 +24,8 @@
         <p class="home-tagline">Build cities, connect them by rail and decide who to trust.</p>
       </header>
       <div class="home-panel">
-        <label class="home-field">
+        <div class="acct-bar" id="acctBar"></div>
+        <label class="home-field" id="nameField">
           <span class="home-label">Commander name</span>
           <input id="nameInput" maxlength="20" placeholder="Your name" autocomplete="nickname" autocapitalize="words" autocorrect="off" spellcheck="false" enterkeyhint="done">
         </label>
@@ -207,20 +208,22 @@
     </div>
   </div>
   <div id="modal" class="screen hidden"><div class="menu-card" id="modalCard"></div></div>
+  <div id="acct" class="screen hidden"><div class="menu-card acct-card" id="acctCard" role="dialog" aria-modal="true"></div></div>
 
   <div id="help" class="screen hidden">
     <div class="menu-card help-card">
       <h2>Field manual</h2>
       <div class="help-grid">
         <div><h3>Expand</h3><p>Click land at the start to place your nation. Then click unclaimed land or a neighbour to attack with the selected <b>attack force</b>. Click land across the sea to send a transport boat.</p></div>
-        <div><h3>Economy</h3><p><b>Troops</b> regrow up to your maximum; <b>Cities</b> raise it. <b>Gold</b> comes from land, <b>Factories</b> and <b>Ports</b>. Ports send trade ships to other ports on the same sea: another nation's (you both earn, more with an ally) or one of your own. Pay 100K for <b>+20% troops</b> every 30s.</p></div>
+        <div><h3>Economy</h3><p><b>Troops</b> regrow up to your maximum; <b>Cities</b> raise it. <b>Gold</b> comes from land, <b>Factories</b> and <b>Ports</b>. Ports send trade ships to other ports on the same sea: another nation's (you both earn, more with an ally) or one of your own. With the Reinforcements unlock, pay 1M for <b>+20% troops</b> every 30s.</p></div>
         <div><h3>Build & upgrade</h3><p>Pick a building in the bottom bar and click your land. Click one of your buildings to <b>upgrade</b> it (up to level 10) — an upgrade costs the same as building another one.</p></div>
         <div><h3>Railways</h3><p>A <b>Factory</b> lays track to your cities, ports and other factories nearby on the same land. Factories chain together, so one network can cross a continent. Trains pay <b>20K gold</b> per trip, <b>+10K</b> for every factory upgrade. Enemies who cut a line stop the train.</p></div>
         <div><h3>Diplomacy</h3><p><b>Right-click</b> (or long-press) a nation to request an <b>alliance</b>. Allies can't attack each other and may ask for <b>10% of each other's gold</b>. Break an alliance and attack within 30s and <b>half your army deserts</b> to them.</p></div>
         <div><h3>War machines</h3><p><b>Defense Towers</b> make nearby land much harder to take. <b>Air Defense</b> shoots down missiles aimed at land near it — each level adds range and one more interception every 15s. <b>Missile Launchers</b> fire Atom and Hydrogen bombs at targets within range — each level adds range and one more launch every 15s. <b>Battleships</b> sink enemy boats — click one, then click water to move it.</p></div>
-        <div><h3>Victory</h3><p>Control <b>80%</b> of the world's land, or hold the most when time runs out.</p></div>
+        <div><h3>Victory</h3><p>Control <b>80%</b> of the world's land, or hold the most when time runs out. Logged-in players earn <b>10K flags</b> per win.</p></div>
+        <div><h3>Flags &amp; the shop</h3><p>Spend flags on <b>Reinforcements</b>, the <b>Scattershot</b> (a Hydrogen Bomb with four Atom Bombs around it), the <b>Antimatter Bomb</b> (wipes every nation except you and your allies, once per game), nation colours and a custom image. Unlocks are permanent, but weapons cost gold each time you use them.</p></div>
       </div>
-      <p class="keys"><kbd>Right-click</kbd> / long-press: diplomacy & building menu · <kbd>1</kbd>–<kbd>9</kbd> build · <kbd>Q</kbd>/<kbd>E</kbd> attack force · <kbd>R</kbd> reinforcements · <kbd>Space</kbd> center · <kbd>L</kbd> leaderboard · <kbd>P</kbd> pause (single player) · <kbd>Enter</kbd> chat · <kbd>Esc</kbd> cancel</p>
+      <p class="keys"><kbd>Right-click</kbd> / long-press: diplomacy & building menu · <kbd>1</kbd>–<kbd>9</kbd> build · <kbd>0</kbd> Scattershot · <kbd>-</kbd> Antimatter · <kbd>Q</kbd>/<kbd>E</kbd> attack force · <kbd>R</kbd> reinforcements · <kbd>Space</kbd> center · <kbd>L</kbd> leaderboard · <kbd>P</kbd> pause (single player) · <kbd>Enter</kbd> chat · <kbd>Esc</kbd> cancel</p>
       <button class="big-btn" id="closeHelp">Got it</button>
     </div>
   </div>

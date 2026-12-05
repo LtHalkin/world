@@ -8,12 +8,14 @@
   "durable_objects": {
     "bindings": [
       { "name": "ROOMS", "class_name": "GameRoom" },
-      { "name": "MATCH", "class_name": "Matchmaker" }
+      { "name": "MATCH", "class_name": "Matchmaker" },
+      { "name": "ACCOUNTS", "class_name": "Accounts" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["GameRoom"] },
-    { "tag": "v2", "new_sqlite_classes": ["Matchmaker"] }
+    { "tag": "v2", "new_sqlite_classes": ["Matchmaker"] },
+    { "tag": "v3", "new_sqlite_classes": ["Accounts"] }
   ],
   "observability": { "enabled": true }
 }

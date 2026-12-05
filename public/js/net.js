@@ -1,6 +1,7 @@
 // WebSocket client for multiplayer rooms.
 export class NetClient {
-  constructor(code, name, h) {
+  constructor(code, name, account, h) {
+    this.account = account || '';
     this.code = code;
     this.h = h;
     this.closed = false;
@@ -15,7 +16,7 @@ export class NetClient {
   connect() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = (this.ws = new WebSocket(`${proto}//${location.host}/api/ws?room=${encodeURIComponent(this.code)}`));
-    ws.onopen = () => { this.retries = 0; this.send({ t: 'hello', name: this.name, token: this.token }); };
+    ws.onopen = () => { this.retries = 0; this.send({ t: 'hello', name: this.name, token: this.token, account: this.account }); };
     clearInterval(this.pinger);
     this.pinger = setInterval(() => this.send({ t: 'ping' }), 5000);
     ws.onmessage = (e) => {

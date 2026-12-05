@@ -71,6 +71,30 @@ const glyphs = {
     c.beginPath(); c.arc(0, -0.25, 0.42, Math.PI, 0); c.lineTo(0.15, -0.2); c.lineTo(0.2, 0.62); c.lineTo(-0.2, 0.62); c.lineTo(-0.15, -0.2); c.closePath(); c.fill();
     c.fillRect(-0.45, 0.55, 0.9, 0.12);
   },
+  // reinforcements: a bold plus
+  reinforce(c) {
+    c.fillRect(-0.13, -0.6, 0.26, 1.2);
+    c.fillRect(-0.6, -0.13, 1.2, 0.26);
+  },
+  // custom image: a framed picture with a mountain
+  image(c) {
+    c.lineWidth = 0.1; c.strokeRect(-0.62, -0.5, 1.24, 1.0);
+    c.beginPath(); c.moveTo(-0.5, 0.38); c.lineTo(-0.15, -0.05); c.lineTo(0.1, 0.2); c.lineTo(0.28, 0.02); c.lineTo(0.5, 0.38); c.closePath(); c.fill();
+    c.beginPath(); c.arc(0.28, -0.22, 0.1, 0, Math.PI * 2); c.fill();
+  },
+  // a big warhead in the middle with four small ones around it
+  scatter(c) {
+    c.beginPath(); c.arc(0, 0, 0.26, 0, Math.PI * 2); c.fill();
+    for (const [x, y] of [[0.6, 0], [-0.6, 0], [0, 0.6], [0, -0.6]]) { c.beginPath(); c.arc(x, y, 0.14, 0, Math.PI * 2); c.fill(); }
+    c.lineWidth = 0.06; c.beginPath(); c.arc(0, 0, 0.6, 0, Math.PI * 2); c.stroke();
+  },
+  // a burst: a ring with rays
+  antimatter(c) {
+    c.beginPath(); c.arc(0, 0, 0.22, 0, Math.PI * 2); c.fill();
+    c.lineWidth = 0.08; c.beginPath(); c.arc(0, 0, 0.42, 0, Math.PI * 2); c.stroke();
+    c.lineCap = 'round'; c.lineWidth = 0.1;
+    for (let k = 0; k < 8; k++) { const a = (k * Math.PI) / 4; c.beginPath(); c.moveTo(Math.cos(a) * 0.55, Math.sin(a) * 0.55); c.lineTo(Math.cos(a) * 0.78, Math.sin(a) * 0.78); c.stroke(); }
+  },
 };
 
 export function drawGlyph(ctx, type, x, y, size, color = '#fff') {

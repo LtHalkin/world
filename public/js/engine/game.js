@@ -2,7 +2,7 @@
 import {
   TERRAIN_COST, DIFFICULTY, BUILDINGS, UNITS_BUY, buildCost, CITY_TROOPS, FACTORY_GOLD, PORT_GOLD,
   DEFENSE_RADIUS, DEFENSE_MULT, SAM_RADIUS, SAM_RADIUS_LEVEL, SAM_RELOAD, SILO_RANGE, SILO_RANGE_LEVEL, SILO_RELOAD, STRUCT_SPACING, NUKES,
-  BOAT_SPEED, MAX_BOATS, TRADE_INTERVAL, BATTLESHIP, SPAWN_RADIUS, MAX_LEVEL, ALLY_REQUEST_TICKS, GOLD_REQUEST_SHARE, GOLD_REQUEST_COOLDOWN, BETRAYAL_TICKS, BETRAYAL_LOSS, REINFORCE_COST, REINFORCE_SHARE, REINFORCE_COOLDOWN, REINFORCE_CAP, RAIL_RADIUS, RAIL_RADIUS_LEVEL, TRAIN_INTERVAL, TRAIN_SPEED, TRAIN_GOLD, TRAIN_GOLD_LEVEL, MAX_TRAINS, START_TROOPS, START_GOLD, WIN_SHARE, TICKS_PER_SEC,
+  BOAT_SPEED, MAX_BOATS, TRADE_INTERVAL, BATTLESHIP, SPAWN_RADIUS, MAX_LEVEL, ALLY_REQUEST_TICKS, GOLD_REQUEST_SHARE, GOLD_REQUEST_COOLDOWN, BETRAYAL_TICKS, BETRAYAL_LOSS, REINFORCE_COST, REINFORCE_SHARE, SCATTER_RING, REINFORCE_COOLDOWN, REINFORCE_CAP, RAIL_RADIUS, RAIL_RADIUS_LEVEL, TRAIN_INTERVAL, TRAIN_SPEED, TRAIN_GOLD, TRAIN_GOLD_LEVEL, MAX_TRAINS, START_TROOPS, START_GOLD, WIN_SHARE, TICKS_PER_SEC,
 } from './constants.js';
 import { RNG, Heap } from './util.js';
 import { SeaSearch } from './sea.js';
@@ -73,7 +73,14 @@ export class Game {
     this.computeLandmasses();
     this.computeSeas();
 
-    for (const hmn of cfg.humans || []) this.addPlayer(hmn.name, false, null);
+    for (const hmn of cfg.humans || []) {
+      const p = this.addPlayer(hmn.name, false, null);
+      // account unlocks; a player without an account has none
+      p.perks = new Set(Array.isArray(hmn.perks) ? hmn.perks.filter((k) => typeof k === 'string') : []);
+      // cosmetics, only read by the renderer
+      p.customColor = Array.isArray(hmn.color) && hmn.color.length === 3 && hmn.color.every((v) => Number.isInteger(v) && v >= 0 && v <= 255) ? hmn.color : null;
+      p.image = typeof hmn.image === 'string' && /^data:image\/(png|jpeg|webp);base64,/.test(hmn.image) ? hmn.image : null;
+    }
     const nationList = map.nations.slice(0, Math.max(0, Math.min(cfg.nations ?? 40, map.nations.length)));
     for (const nat of nationList) {
       const p = this.addPlayer(nat.name, true, cfg.difficulty || 'medium');
@@ -168,6 +175,8 @@ export class Game {
     return 5 + p.tiles * 0.12 + Math.sqrt(p.tiles) * 2 + p.lv.factory * FACTORY_GOLD + p.lv.port * PORT_GOLD;
   }
   growthMult(p) { return p.isBot ? DIFFICULTY[p.diff]?.growth ?? 1 : 1; }
+  // bots have no accounts but keep using reinforcements
+  hasPerk(p, k) { return p.isBot ? k === 'reinforce' : !!(p.perks && p.perks.has(k)); }
 
   isLand(t) { return this.type[t] !== 0; }
 
@@ -743,7 +752,7 @@ export class Game {
   // ------------------------------------------------------------------ structures
   structCount(p, type) {
     if (type === 'battleship') return p.battleships;
-    if (type === 'atom' || type === 'hydrogen') return 0;
+    if (type === 'atom' || type === 'hydrogen' || type === 'scatter' || type === 'antimatter') return 0;
     return p.lv[type];
   }
   costFor(p, type) { return buildCost(type, this.structCount(p, type)); }
@@ -956,7 +965,9 @@ export class Game {
   }
 
   launchNuke(p, kind, tile) {
-    if (!NUKES[kind] || !p.alive || this.tick < this.spawnTicks) return false;
+    const scatter = kind === 'scatter';
+    if ((!NUKES[kind] && !scatter) || !p.alive || this.tick < this.spawnTicks) return false;
+    if (scatter && !this.hasPerk(p, 'scatter')) return false;
     if (!(tile >= 0 && tile < this.n)) return false;
     const cost = this.costFor(p, kind);
     if (p.gold < cost) return false;
@@ -966,10 +977,27 @@ export class Game {
     p.gold -= cost;
     if (!silo.shots) silo.cooldown = SILO_RELOAD;
     silo.shots = (silo.shots || 0) + 1;
+    const w = this.w, h = this.h;
+    if (scatter) {
+      // a Hydrogen Bomb on the target and four Atom Bombs around it
+      this.fireMissile(p, silo, 'hydrogen', tile, 0);
+      const tx = tile % w, ty = (tile / w) | 0, R = SCATTER_RING;
+      [[R, 0], [0, R], [-R, 0], [0, -R]].forEach(([dx, dy], k) => {
+        const x = Math.max(0, Math.min(w - 1, tx + dx)), y = Math.max(0, Math.min(h - 1, ty + dy));
+        this.fireMissile(p, silo, 'atom', y * w + x, 2 + k * 2);
+      });
+    } else this.fireMissile(p, silo, kind, tile, 0);
+    const victim = this.owner[tile];
+    const what = scatter ? 'a Scattershot' : kind === 'atom' ? 'an Atom Bomb' : 'a Hydrogen Bomb';
+    this.event(`${p.name} launched ${what}${victim ? ' at ' + this.players[victim].name : ''}`, 'nuke', [p.id, victim]);
+    return true;
+  }
+
+  fireMissile(p, silo, kind, tile, delay) {
     const w = this.w;
     const dx = (tile % w) - (silo.tile % w), dy = ((tile / w) | 0) - ((silo.tile / w) | 0);
     const dist = Math.sqrt(dx * dx + dy * dy);
-    const dur = 25 + Math.floor(dist / 5);
+    const dur = 25 + Math.floor(dist / 5) + delay;
     const m = { id: this.nextId++, type: 'missile', kind, owner: p.id, from: silo.tile, to: tile, t: 0, dur, intercept: -1 };
     // air defense
     for (const s of this.structs.values()) {
@@ -983,8 +1011,30 @@ export class Game {
       }
     }
     this.units.push(m);
-    const victim = this.owner[tile];
-    this.event(`${p.name} launched ${kind === 'atom' ? 'an Atom Bomb' : 'a Hydrogen Bomb'}${victim ? ' at ' + this.players[victim].name : ''}`, 'nuke', [p.id, victim]);
+  }
+
+  // Antimatter Bomb: every nation that isn't the launcher or an ally loses all its land.
+  antimatterState(p) {
+    if (!this.hasPerk(p, 'antimatter')) return 'Unlock the Antimatter Bomb in the shop';
+    if (!p.alive || !p.spawned || this.tick < this.spawnTicks) return 'Not available yet';
+    if (p.antimatterUsed) return 'Already used this game';
+    if (p.gold < this.costFor(p, 'antimatter')) return 'Not enough gold';
+    return null;
+  }
+  antimatter(p) {
+    if (this.antimatterState(p)) return false;
+    p.gold -= this.costFor(p, 'antimatter');
+    p.antimatterUsed = true;
+    const spare = (id) => id === p.id || this.allied(p.id, id);
+    const doomed = this.players.filter((q) => q && q.alive && !spare(q.id)).map((q) => q.id);
+    const D = new Set(doomed);
+    // wars against the wiped nations end, and the troops come home
+    for (const a of this.attacks) if (!a.dead && D.has(a.target)) { this.players[a.attacker].troops += a.troops; a.troops = 0; a.dead = true; }
+    const O = this.owner;
+    for (let t = 0; t < this.n; t++) if (O[t] && D.has(O[t])) this.conquer(t, 0);
+    for (const id of doomed) { const q = this.players[id]; if (q.alive) this.eliminate(q, p.id); }
+    this.event(`${p.name} detonated an Antimatter Bomb — ${doomed.length} nation${doomed.length === 1 ? ' was' : 's were'} wiped off the map`, 'nuke', [p.id]);
+    this.fx.push({ kind: 'antimatter', owner: p.id, x: p.tiles ? p.sumX / p.tiles : this.w / 2, y: p.tiles ? p.sumY / p.tiles : this.h / 2 });
     return true;
   }
 
@@ -1197,6 +1247,7 @@ export class Game {
       case 'reinforce': return void this.reinforce(p);
       case 'build': return void this.build(p, String(it.kind), tile);
       case 'nuke': return void this.launchNuke(p, String(it.kind), tile);
+      case 'antimatter': return void this.antimatter(p);
       case 'move': return this.moveShip(p, Math.floor(+it.unit), tile);
       case 'retreat': {
         for (const a of this.attacks) if (a.attacker === pid && a.target === Math.floor(+it.target) && !a.dead) { p.troops += a.troops * 0.75; a.troops = 0; a.dead = true; }
@@ -1214,6 +1265,7 @@ export class Game {
   }
 
   reinforceState(p) {
+    if (!this.hasPerk(p, 'reinforce')) return 'Unlock Reinforcements in the shop';
     if (!p.alive || !p.spawned || this.tick < this.spawnTicks) return 'Not available yet';
     if (this.tick < p.reinforceAt) return 'Reinforcements arrive again in ' + Math.ceil((p.reinforceAt - this.tick) / TICKS_PER_SEC) + 's';
     if (p.gold < REINFORCE_COST) return 'Not enough gold';

@@ -1,7 +1,7 @@
 // Canvas renderer: terrain, territories, buildings, units, labels, effects.
 import { drawBadge, drawGlyph } from './icons.js';
 import { buildMapArt, buildShimmer } from './mapart.js';
-import { TICK_MS, NUKES, SAM_RELOAD, SILO_RELOAD, DEFENSE_RADIUS, BOAT_SPEED, BATTLESHIP, TRAIN_SPEED } from './engine/constants.js';
+import { TICK_MS, NUKES, SCATTER_RING, SAM_RELOAD, SILO_RELOAD, DEFENSE_RADIUS, BOAT_SPEED, BATTLESHIP, TRAIN_SPEED } from './engine/constants.js';
 
 const BADGE_STEPS = [5, 6, 7.5, 9.5, 12, 15]; // badge sprite sizes (radius, CSS px)
 
@@ -99,11 +99,13 @@ export function assignColors(game, me, colors = [], only = -1) {
   };
   for (let i = 1; i < P.length; i++) {
     if (!P[i]) continue;
+    // a colour unlocked on the player's account is used as is, by everyone
+    if (P[i].customColor) { colors[i] = P[i].customColor; lab[i] = rgbToOklab(colors[i]); continue; }
     if (i === me) { colors[i] = ME_COLOR; lab[i] = ME_LAB; continue; }
     if (only >= 0 && i !== only && colors[i]) { lab[i] = rgbToOklab(colors[i]); continue; }
   }
   for (let i = 1; i < P.length; i++) {
-    if (!P[i] || i === me || (only >= 0 && i !== only && colors[i])) {
+    if (!P[i] || i === me || P[i].customColor || (only >= 0 && i !== only && colors[i])) {
       if (P[i] && colors[i]) { const c = PALETTE.findIndex((q) => q === colors[i]); if (c >= 0) use[c]++; }
       continue;
     }
@@ -735,6 +737,7 @@ export class Renderer {
       if (!slot) LS.set(id, (slot = { name: {}, troops: {} }));
       const N = this.textSprite(slot.name, label, `700 ${sq}px Rubik, system-ui, sans-serif`, sq, Math.max(2.2, sq * 0.2), 'rgba(8,14,26,0.62)', ally ? '#b4e1ff' : mine ? '#fff6e6' : '#ffffff');
       ctx.drawImage(N.c, 0, 0, N.pw, N.ph, snap(sx - N.w / 2), snap(ny - N.h / 2), N.w, N.h);
+      if (p.image && sq >= 9) this.drawNationImage(ctx, p, sx, ny - N.h / 2 - 4, Math.min(72, Math.max(18, sq * 1.5)));
       const tq = Math.round(sq * 0.66 * 2) / 2;
       // troop counts can change every tick at 4x: refresh the text at most ~7 times a second
       if (slot.tt === undefined || now - slot.ttAt > 140) { slot.tt = fmt(p.troops); slot.ttAt = now; }
@@ -957,11 +960,13 @@ export class Renderer {
     const t = ui.hoverTile;
     const [sx, sy] = this.toScreen((t % w) + 0.5, Math.floor(t / w) + 0.5);
     let R = 0, col = 'rgba(255,255,255,0.8)';
-    if (ui.mode === 'atom' || ui.mode === 'hydrogen') { R = NUKES[ui.mode].radius; col = 'rgba(255,60,40,0.95)'; }
+    const nukeMode = ui.mode === 'atom' || ui.mode === 'hydrogen' || ui.mode === 'scatter';
+    const nk = NUKES[ui.mode === 'scatter' ? 'hydrogen' : ui.mode];
+    if (nukeMode) { R = nk.radius; col = 'rgba(255,60,40,0.95)'; }
     else if (ui.mode === 'sam') R = g.samRadius({ level: 1 });
     else if (ui.mode === 'silo') { R = g.siloRange({ level: 1 }); col = 'rgba(255,140,110,0.85)'; }
     else if (ui.mode === 'defense') R = DEFENSE_RADIUS;
-    if (ui.mode === 'atom' || ui.mode === 'hydrogen') {
+    if (nukeMode) {
       // show enemy air defence coverage
       for (const s of g.structs.values()) {
         if (s.type !== 'sam' || s.owner === this.me || (this.allies && this.allies.has(s.owner))) continue;
@@ -978,8 +983,17 @@ export class Renderer {
         ctx.strokeStyle = g.siloInRange(s, t) ? 'rgba(255,150,110,0.7)' : 'rgba(255,150,110,0.3)'; ctx.stroke();
       }
       ctx.setLineDash([]);
-      ctx.beginPath(); ctx.arc(sx, sy, NUKES[ui.mode].inner * z, 0, Math.PI * 2);
+      ctx.beginPath(); ctx.arc(sx, sy, nk.inner * z, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(255,60,40,0.18)'; ctx.fill();
+      if (ui.mode === 'scatter') {
+        // the four Atom Bombs around the centre
+        for (const [dx, dy] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
+          const ax = sx + dx * SCATTER_RING * z, ay = sy + dy * SCATTER_RING * z;
+          ctx.beginPath(); ctx.arc(ax, ay, NUKES.atom.radius * z, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(255,60,40,0.12)'; ctx.fill();
+          ctx.strokeStyle = 'rgba(255,90,60,0.85)'; ctx.lineWidth = 1.5; ctx.stroke();
+        }
+      }
     }
     if (ui.mode === 'factory' || ui.mode === 'city' || ui.mode === 'port') {
       // preview the rail links this building would get
@@ -1030,6 +1044,23 @@ export class Renderer {
     }
   }
 
+  // a player's custom picture, floating above their name
+  drawNationImage(ctx, p, cx, bottom, size) {
+    const C = this.imgCache || (this.imgCache = new Map());
+    let im = C.get(p.id);
+    if (!im || im.src !== p.image) { im = new Image(); im.src = p.image; C.set(p.id, im); }
+    if (!im.complete || !im.naturalWidth) return;
+    const x = Math.round(cx - size / 2), y = Math.round(bottom - size), r = size * 0.18;
+    ctx.save();
+    ctx.beginPath(); ctx.roundRect(x, y, size, size, r);
+    ctx.fillStyle = 'rgba(8,14,26,0.55)'; ctx.fill();
+    ctx.clip();
+    ctx.drawImage(im, x, y, size, size);
+    ctx.restore();
+    ctx.beginPath(); ctx.roundRect(x, y, size, size, r);
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = Math.max(1.5, size * 0.04); ctx.stroke();
+  }
+
   drawFx(now) {
     const ctx = this.ctx, w = this.game.w, z = this.cam.z;
     this.fx = this.fx.filter((f) => {
@@ -1056,6 +1087,17 @@ export class Renderer {
         ctx.fillStyle = gr; ctx.fill();
         ctx.beginPath(); ctx.arc(sx, sy, R * (0.5 + k * 1.2), 0, Math.PI * 2);
         ctx.strokeStyle = `rgba(255,240,200,${0.7 * (1 - k)})`; ctx.lineWidth = 3; ctx.stroke();
+        return true;
+      }
+      if (f.kind === 'antimatter') {
+        if (age > 4) return false;
+        // a white-out, then a violet shockwave racing across the whole world
+        if (age < 1.2) { ctx.fillStyle = `rgba(255,255,255,${0.95 * (1 - age / 1.2)})`; ctx.fillRect(0, 0, this.vw, this.vh); }
+        const [sx, sy] = this.toScreen(f.x + 0.5, f.y + 0.5);
+        const k = age / 4, R = Math.max(this.vw, this.vh) * 1.6 * k;
+        ctx.beginPath(); ctx.arc(sx, sy, R, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(190,120,255,${0.9 * (1 - k)})`; ctx.lineWidth = 30 * (1 - k) + 4; ctx.stroke();
+        ctx.fillStyle = `rgba(120,60,200,${0.25 * (1 - k)})`; ctx.fillRect(0, 0, this.vw, this.vh);
         return true;
       }
       if (f.kind === 'intercept') {

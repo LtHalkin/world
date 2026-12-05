@@ -4,6 +4,9 @@
 // the same deterministic simulation (public/js/engine).
 import { DurableObject } from 'cloudflare:workers';
 import { ASSETS, BUILD_ID } from './assets.gen.js';
+import { Accounts } from './accounts.js';
+import { cleanText, isProfane } from '../public/js/profanity.js';
+export { Accounts };
 
 const TICK_MS = 100;
 const MAX_PLAYERS = 16;
@@ -37,9 +40,24 @@ export default {
       return json({ room: await mm.current() });
     }
     if (url.pathname === '/api/new') return json({ room: randomCode() });
+    if (url.pathname === '/api/leaderboard') return json(await accounts(env).call('leaderboard', {}));
+    const am = url.pathname.match(/^\/api\/account\/(\w+)$/);
+    if (am) {
+      if (req.method !== 'POST') return json({ error: 'POST only' }, 405);
+      let body = {};
+      try { const t = await req.text(); if (t.length > 40000) return json({ error: 'Too large' }, 413); body = t ? JSON.parse(t) : {}; } catch { return json({ error: 'Bad request' }, 400); }
+      if (!body || typeof body !== 'object') body = {};
+      const auth = req.headers.get('authorization') || '';
+      if (auth.startsWith('Bearer ')) body.token = auth.slice(7);
+      if (['leaderboard', 'profile'].includes(am[1])) return json({ error: 'Not found' }, 404);
+      const r = await accounts(env).call(am[1], body);
+      return json(r, r.error ? 400 : 200);
+    }
     return serveAsset(req, url);
   },
 };
+
+const accounts = (env) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName('main'));
 
 const decoded = new Map();
 function serveAsset(req, url) {
@@ -193,7 +211,7 @@ export class GameRoom extends DurableObject {
     try { m = JSON.parse(data); } catch { return; }
     if (!m || typeof m !== 'object') return;
     conn.seen = Date.now();
-    if (m.t === 'hello') return this.onHello(conn, m);
+    if (m.t === 'hello') return void this.onHello(conn, m);
     if (m.t === 'ping') return this.send(conn.ws, { t: 'pong', c: m.c });
     const p = conn.player;
     if (!p) return;
@@ -202,7 +220,7 @@ export class GameRoom extends DurableObject {
       const now = Date.now();
       if (now - conn.chatAt < 700) return;
       conn.chatAt = now;
-      const text = String(m.text || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 140);
+      const text = cleanText(String(m.text || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 140));
       if (!text) return;
       return this.broadcast({ t: 'chat', from: p.name, pid: idx + 1, text, at: now });
     }
@@ -225,16 +243,25 @@ export class GameRoom extends DurableObject {
     }
   }
 
-  onHello(conn, m) {
-    const name = String(m.name || 'Player').replace(/[^\p{L}\p{N} _.\-]/gu, '').slice(0, 20) || 'Player';
+  async onHello(conn, m) {
+    let name = String(m.name || 'Player').replace(/[^\p{L}\p{N} _.\-]/gu, '').slice(0, 20) || 'Player';
+    if (isProfane(name)) name = 'Commander';
     const token = String(m.token || '').slice(0, 40);
+    // a logged-in player plays under their account: name, unlocks, colour and image
+    // come from the account, never from what the client says about itself
+    let prof = null;
+    if (typeof m.account === 'string' && m.account) {
+      try { const r = await accounts(this.env).call('profile', { token: m.account }); if (r.ok) prof = r; } catch {}
+    }
+    if (prof) name = prof.name;
     let p = token && this.players.find((x) => x.token === token);
     if (p) {
       if (p.ws && p.ws !== conn.ws) try { p.ws.close(4000, 'replaced'); } catch {}
       p.ws = conn.ws;
       conn.player = p;
+      if (this.phase === 'lobby') { p.name = name; p.prof = prof; }
     } else if (this.phase === 'lobby' && this.players.length < MAX_PLAYERS) {
-      p = { name, token, ws: conn.ws };
+      p = { name, token, ws: conn.ws, prof };
       this.players.push(p);
       conn.player = p;
     } else {
@@ -287,7 +314,7 @@ export class GameRoom extends DurableObject {
     this.phase = 'game';
     this.cfg = {
       seed: (crypto.getRandomValues(new Uint32Array(1))[0] >>> 0) || 1,
-      humans: this.players.map((p) => ({ name: p.name })),
+      humans: this.players.map((p) => ({ name: p.name, perks: p.prof ? p.prof.perks : [], color: p.prof ? p.prof.color : null, image: p.prof ? p.prof.image : null })),
       nations: this.settings.nations,
       difficulty: this.settings.difficulty,
       duration: this.settings.duration,

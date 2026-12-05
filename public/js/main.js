@@ -8,6 +8,9 @@ import {
 import { Renderer, fmt, css, playerColor } from './render.js';
 import { NetClient } from './net.js';
 import { iconDataURL } from './icons.js';
+import { acct, loadAccount, renderBar, playerProfile, startTicket, claimWin, openAcct, fmtFlags } from './account.js';
+import { PERKS, WIN_FLAGS } from './shop.js';
+import { isProfane } from './profanity.js';
 
 const $ = (id) => document.getElementById(id);
 // The HUD refreshes every tick. Writing a value that hasn't changed still makes the
@@ -86,7 +89,9 @@ function prepareSeas(map) {
 const nameInput = $('nameInput');
 nameInput.value = localStorage.getItem('tc_name') || '';
 const playerName = () => {
-  const n = nameInput.value.trim().slice(0, 20) || 'Commander';
+  if (acct.account) return acct.account.name;
+  let n = nameInput.value.trim().slice(0, 20) || 'Commander';
+  if (isProfane(n)) { n = 'Commander'; nameInput.value = ''; toast('That name is not allowed'); }
   localStorage.setItem('tc_name', n);
   return n;
 };
@@ -131,7 +136,7 @@ function showScreen(name) {
 $('playSingle').onclick = () => {
   const cfg = {
     seed: (Math.random() * 4294967295) >>> 0,
-    humans: [{ name: playerName() }],
+    humans: [playerProfile(playerName())],
     nations: +segValue('spNations'),
     difficulty: segValue('spDifficulty'),
     duration: +segValue('spDuration'),
@@ -187,7 +192,7 @@ function joinRoom(code) {
   $('lobbyKind').textContent = code.startsWith('P') ? 'Public match' : 'Private room';
   $('chatLog').innerHTML = '';
   history.replaceState(null, '', code.startsWith('P') ? '/' : `/?room=${code}`);
-  state.net = new NetClient(code, playerName(), {
+  state.net = new NetClient(code, playerName(), acct.token, {
     onLobby(m) {
       state.lobby = m;
       const ul = $('lobbyPlayers');
@@ -305,6 +310,10 @@ chatInput.addEventListener('keydown', (e) => { if (e.key === 'Escape') { chatInp
 // ------------------------------------------------------------------ game start
 function startGame(cfg, me) {
   state.cfg = cfg;
+  // a win only earns flags for a match that was started while logged in
+  state.ticket = null; state.winClaimed = false;
+  const tk = startTicket();
+  tk.then((t) => { if (state.cfg === cfg) state.ticket = t; });
   state.game = new Game(state.map, cfg);
   state.me = me;
   state.pending = [];
@@ -467,9 +476,11 @@ const EFFECT = {
 function buildDock() {
   const bar = $('buildBar');
   bar.innerHTML = '';
+  const p = myPlayer();
   for (const it of ITEMS) {
+    if (it.perk && !(p && state.game.hasPerk(p, it.id))) continue; // account unlocks only
     const b = document.createElement('button');
-    b.className = 'bitem' + (it.id === 'battleship' ? ' sep' : '');
+    b.className = 'bitem' + (it.id === 'battleship' || (it.perk && it.id === ITEMS.find((x) => x.perk && p && state.game.hasPerk(p, x.id))?.id) ? ' sep' : '');
     b.dataset.id = it.id;
     b.innerHTML = `<span class="key">${it.key}</span><span class="cnt"></span><img alt="" src="${iconDataURL(it.id, 64)}"><span class="cost"></span>`;
     b.onclick = () => selectBuild(it.id);
@@ -512,6 +523,9 @@ function setRatio(v) {
   for (const b of $('ratios').children) b.classList.toggle('on', +b.dataset.v === v);
 }
 function selectBuild(id) {
+  if (id === 'antimatter') return fireAntimatter();
+  const g0 = state.game, p0 = myPlayer();
+  if (UNITS_BUY[id]?.perk && !(g0 && p0 && g0.hasPerk(p0, id))) return;
   state.build = state.build === id ? null : id;
   state.selectedShip = null;
   renderer.selected = null;
@@ -524,6 +538,16 @@ function selectBuild(id) {
 }
 
 function myPlayer() { return state.game?.players[state.me]; }
+
+function fireAntimatter() {
+  const g = state.game, p = myPlayer();
+  if (!g || !p) return;
+  const err = g.antimatterState(p);
+  if (err) return toast(err);
+  const allies = g.alliesOf(state.me).length;
+  if (!confirm(`Detonate the Antimatter Bomb for ${fmt(g.costFor(p, 'antimatter'))} gold?\n\nEvery nation except you${allies ? ' and your ' + allies + ' all' + (allies === 1 ? 'y' : 'ies') : ''} will be wiped off the map. You can only do this once per game.`)) return;
+  sendIntent({ t: 'antimatter' });
+}
 
 // own structure near a tile (structures are a single tile: be forgiving)
 function structNear(t, owner, type) {
@@ -595,9 +619,11 @@ function updateHud() {
   const rf = $('reinforceBtn');
   const rfWait = Math.max(0, p.reinforceAt - g.tick);
   const rfErr = g.reinforceState(p);
+  const rfLocked = !g.hasPerk(p, 'reinforce');
   rf.classList.toggle('ready', !rfErr);
+  rf.classList.toggle('locked', rfLocked);
   rf.classList.toggle('poor', p.gold < REINFORCE_COST);
-  setText(rf.querySelector('.rf-sub'), rfWait > 0 ? `${Math.ceil(rfWait / 10)}s` : fmt(REINFORCE_COST));
+  setText(rf.querySelector('.rf-sub'), rfLocked ? '🔒 ' + fmtFlags(PERKS.reinforce.flags) + ' flags' : rfWait > 0 ? `${Math.ceil(rfWait / 10)}s` : fmt(REINFORCE_COST));
   const cd = rfWait > 0 ? pct((rfWait / REINFORCE_COOLDOWN) * 100) : '0%';
   if (rf._cd !== cd) { rf._cd = cd; rf.style.setProperty('--cd', cd); }
 
@@ -741,9 +767,24 @@ function endScreen(won, eliminated) {
       <div><b>${fmt(Math.max(p.tiles, 0))}</b><span>Tiles held</span></div>
       <div><b>${Math.floor(g.tick / 600)}:${String(Math.floor(g.tick / 10) % 60).padStart(2, '0')}</b><span>Time</span></div>
     </div>
+    <p class="result-flags ${won ? '' : 'muted'}" id="flagLine"></p>
     ${g.over ? '' : '<button class="mid-btn" id="specBtn">Keep watching</button>'}
     <button class="big-btn" id="menuBtn">Main menu</button>`;
   $('modal').classList.remove('hidden');
+  const fl = $('flagLine');
+  if (won && acct.account && !state.winClaimed) {
+    state.winClaimed = true;
+    fl.textContent = 'Counting your win…';
+    // the ticket request may still be on its way
+    const claim = async () => {
+      for (let i = 0; i < 20 && !state.ticket; i++) await new Promise((r) => setTimeout(r, 250));
+      const d = await claimWin(state.ticket);
+      fl.innerHTML = d && d.added ? `+${fmtFlags(d.added)} flags · you have ${fmtFlags(acct.account.flags)}` : esc((d && d.error) || 'This win could not be counted');
+    };
+    claim();
+  } else if (won) fl.innerHTML = `<button class="link-btn" data-acct="signup">Create an account</button> to earn ${fmtFlags(WIN_FLAGS)} flags for every win`;
+  else if (!acct.account) fl.innerHTML = `Win while logged in to earn ${fmtFlags(WIN_FLAGS)} flags`;
+  else fl.textContent = '';
   $('menuBtn').onclick = () => leaveToMenu();
   const sb = $('specBtn');
   if (sb) sb.onclick = () => { state.spectating = true; state.ended = false; $('modal').classList.add('hidden'); };
@@ -767,8 +808,8 @@ let tipKey = '';
 function updateTooltip() {
   const g = state.game, t = state.hoverTile, tip = $('tooltip'), ni = $('nukeInfo');
   const { x, y } = state.mouse;
-  if (state.build && NUKES[state.build] && t >= 0) {
-    const me = myPlayer(), kind = state.build, R = NUKES[kind].radius, w = g.w;
+  if (state.build && (NUKES[state.build] || state.build === 'scatter') && t >= 0) {
+    const me = myPlayer(), kind = state.build, R = NUKES[kind === 'scatter' ? 'hydrogen' : kind].radius, w = g.w;
     let tiles = 0, sams = 0;
     const cx = t % w, cy = Math.floor(t / w);
     for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
@@ -792,7 +833,7 @@ function updateTooltip() {
     const betray = tgt && me.betray && me.betray.target === tgt.id && g.tick <= me.betray.until;
     const html = `<div class="title">☢ Launch ${UNITS_BUY[kind].name}</div>
       <div class="row2"><span>Cost</span><span class="${me.gold < cost ? 'warn' : ''}">${fmt(cost)} gold</span></div>
-      <div class="row2"><span>Blast radius</span><span>${R} tiles (${tiles} enemy land)</span></div>
+      <div class="row2"><span>Blast radius</span><span>${R} tiles (${tiles} enemy land)${kind === 'scatter' ? ' + 4 Atom Bombs around it' : ''}</span></div>
       <div class="row2"><span>Target</span><span>${tgt ? esc(tgt.name) : 'Unclaimed'}</span></div>
       <div class="row2"><span>Air defense</span><span class="${sams ? 'warn' : ''}">${sams ? sams + ' SAM' + (sams > 1 ? 's cover' : ' covers') + ' this target' : 'None'}</span></div>
       <div class="hint">${allyTgt ? '<span class="warn">This is your ally — break the alliance first</span>' : betray ? `<span class="warn">Betrayal! ${Math.round(BETRAYAL_LOSS * 100)}% of your troops will desert</span>` : lf.why === 'none' ? '<span class="warn">Build a Missile Launcher first</span>' : lf.why === 'range' ? '<span class="warn">Out of range — your launchers reach ' + reach + ' tiles</span>' : lf.why === 'reload' ? 'Launchers in range are reloading…' : `Click to launch · ${g.siloShotsLeft(lf.silo)} ready at the nearest launcher`}</div>`;
@@ -973,7 +1014,7 @@ function clickTile(t, shift, sx, sy) {
   if (!p.alive) return;
   if (state.build) {
     const kind = state.build;
-    if (NUKES[kind]) {
+    if (NUKES[kind] || kind === 'scatter') {
       if (!p.s.silo.length) return toast('You need a Missile Launcher');
       if (p.gold < g.costFor(p, kind)) return toast('Not enough gold');
       const why = g.launcherFor(p, t).why;
@@ -1214,6 +1255,8 @@ $('btnSpeed').onclick = () => {
   }
   $('loading').classList.add('hidden');
   showScreen('menu');
+  renderBar();
+  loadAccount();
   const room = new URLSearchParams(location.search).get('room');
   if (room && /^[A-Za-z0-9]{4,12}$/.test(room)) {
     $('codeInput').value = room.toUpperCase();
@@ -1222,6 +1265,8 @@ $('btnSpeed').onclick = () => {
   }
   requestAnimationFrame(frame);
 })();
+
+acct.onChange = () => renderBar();
 
 // debugging handle
 window.__tc = { state, renderer };

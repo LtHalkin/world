@@ -28,7 +28,11 @@ export const UNITS_BUY = {
   battleship: { name: 'Battleship', key: '7', base: 250000, max: 1000000, desc: 'Click water near your port' },
   atom:       { name: 'Atom Bomb',  key: '8', base: 750000, max: 750000,  desc: 'Blast radius 12' },
   hydrogen:   { name: 'Hydrogen Bomb', key: '9', base: 5000000, max: 5000000, desc: 'Blast radius 28' },
+  // account unlocks (bought with flags), paid for in gold every time they are used
+  scatter:    { name: 'Scattershot', key: '0', base: 10000000, max: 10000000, desc: 'A Hydrogen Bomb with four Atom Bombs around it', perk: true },
+  antimatter: { name: 'Antimatter Bomb', key: '-', base: 20000000, max: 20000000, desc: 'Wipes every nation except you and your allies. Once per game', perk: true },
 };
+export const SCATTER_RING = 30;         // tiles from the centre to each Atom Bomb
 export function buildCost(type, n) {
   const d = BUILDINGS[type] || UNITS_BUY[type];
   if (!d) return Infinity;
@@ -63,8 +67,8 @@ export const SHIP_SPEED = 1;
 export const TRADE_INTERVAL = 260;
 export const BATTLESHIP = { hp: 1000, range: 22, damage: 250, cooldown: 14, patrol: 35 };
 
-// Reinforcements: pay gold for an instant troop boost (20% of max troops), every 30s
-export const REINFORCE_COST = 100000;
+// Reinforcements (an account unlock): pay gold for an instant troop boost (20% of max troops), every 30s
+export const REINFORCE_COST = 1000000;
 export const REINFORCE_SHARE = 0.2;
 export const REINFORCE_COOLDOWN = 300;   // ticks
 export const REINFORCE_CAP = 1.25;       // troops can exceed max by up to 25% this way

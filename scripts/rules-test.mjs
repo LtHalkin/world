@@ -1,5 +1,5 @@
 // Rule checks: alliances, gold requests, betrayal, upgrades, railways, air defense,
-// missile launchers and trade between ports.
+// missile launchers, trade between ports and account unlocks.
 import fs from 'node:fs';
 import { Game } from '../public/js/engine/game.js';
 const meta = JSON.parse(fs.readFileSync('public/map.json', 'utf8'));
@@ -186,6 +186,50 @@ ok(g.costFor(A, 'city') > c1, 'next cost scales with levels');
     const expect = 4000 + ship.path.length * 70;
     ok(Math.abs(paid - expect) < 1, `domestic trade pays once (${Math.round(paid)} vs ${expect})`);
   }
+}
+// ---- account unlocks: reinforcements, Scattershot, Antimatter Bomb
+{
+  const mk = (perksA) => {
+    const gx = new Game(map, { seed: 21, humans: [{ name: 'A', perks: perksA }, { name: 'B' }, { name: 'C' }], nations: 6, difficulty: 'easy', duration: 20, spawnSeconds: 1 });
+    gx.applyIntent(1, { t: 'spawn', tile: 150 * gx.w + 520 }); gx.applyIntent(2, { t: 'spawn', tile: 150 * gx.w + 560 }); gx.applyIntent(3, { t: 'spawn', tile: 180 * gx.w + 600 });
+    for (let i = 0; i < 20; i++) gx.step();
+    return gx;
+  };
+  const g6 = mk([]);
+  const P = g6.players[1];
+  P.gold = 5e7;
+  ok(g6.reinforceState(P) && !g6.reinforce(P), 'reinforcements locked without the unlock');
+  ok(g6.players.slice(4).every((q) => !q || g6.hasPerk(q, 'reinforce')), 'bots keep reinforcements');
+  const g7 = mk(['reinforce', 'scatter', 'antimatter']);
+  const Q = g7.players[1];
+  Q.gold = 1500000; Q.troops = 1000;
+  ok(g7.reinforce(Q) && Q.gold === 500000, 'reinforcements cost 1M with the unlock');
+  // Scattershot: five missiles, one hydrogen and four atoms 30 tiles around it
+  const w = g7.w, tgt = 150 * w + 560;
+  Q.gold = 1e9;
+  let siloT = Q.border.find((t) => !g7.canBuild(Q, 'silo', t));
+  ok(g7.build(Q, 'silo', siloT), 'launcher built');
+  ok(!g6.launchNuke(P, 'scatter', tgt), 'Scattershot needs the unlock');
+  const before = Q.gold;
+  ok(g7.launchNuke(Q, 'scatter', tgt), 'Scattershot launched');
+  const ms = g7.units.filter((u) => u.type === 'missile');
+  ok(ms.length === 5 && ms.filter((m) => m.kind === 'hydrogen').length === 1 && ms.filter((m) => m.kind === 'atom').length === 4, 'one hydrogen + four atoms');
+  ok(ms.filter((m) => m.kind === 'atom').every((m) => Math.hypot((m.to % w) - (tgt % w), ((m.to / w) | 0) - ((tgt / w) | 0)) === 30), 'atoms land 30 tiles from the centre');
+  ok(before - Q.gold === 10000000, 'Scattershot costs 10M');
+  // Antimatter: allies survive, everyone else is wiped; once per game
+  g7.applyIntent(1, { t: 'ally', target: 3 }); const rq = g7.requests.find((r) => r.kind === 'ally' && r.to === 3);
+  g7.applyIntent(3, { t: 'answer', req: rq.id, accept: true });
+  ok(g7.allied(1, 3), 'A allied with C');
+  Q.gold = 2e7 - 1; ok(g7.antimatterState(Q) === 'Not enough gold', 'antimatter needs 20M');
+  Q.gold = 3e7;
+  const mine = Q.tiles, cTiles = g7.players[3].tiles;
+  ok(g7.antimatter(Q) && Q.gold === 1e7, 'antimatter detonated for 20M');
+  const alive = g7.players.filter((q) => q && q.alive).map((q) => q.id).sort();
+  ok(alive.join() === '1,3', 'only A and its ally C survive (' + alive.join() + ')');
+  ok(Q.tiles === mine && g7.players[3].tiles === cTiles, 'A and C keep their land');
+  ok(g7.owner.every((o) => o === 0 || o === 1 || o === 3), 'every other tile is unclaimed');
+  Q.gold = 1e8; ok(!g7.antimatter(Q) && g7.antimatterState(Q) === 'Already used this game', 'antimatter once per game');
+  ok(!mk([]).antimatter(mk([]).players[1]), 'antimatter needs the unlock');
 }
 if (failed) { console.log(failed + ' FAILED'); process.exit(1); }
 console.log('all rules OK');
