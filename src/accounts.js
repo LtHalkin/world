@@ -204,7 +204,7 @@ export class Accounts extends DurableObject {
 
   async leaderboard() {
     if (!this.board || Date.now() - this.board.at > 30000) {
-      const rows = this.sql.exec('SELECT name, wins, games, flags, color FROM users ORDER BY wins DESC, flags DESC, id ASC LIMIT 50').toArray();
+      const rows = this.sql.exec('SELECT name, wins, games, flags, color FROM users WHERE wins > 0 ORDER BY wins DESC, flags DESC, id ASC LIMIT 50').toArray();
       this.board = { at: Date.now(), rows };
     }
     return { players: this.board.rows };
