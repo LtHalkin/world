@@ -13,8 +13,8 @@ export const PERKS = {
     desc: 'One Hydrogen Bomb with four Atom Bombs landing around it. 10M gold per launch.',
   },
   antimatter: {
-    name: 'Antimatter Bomb', flags: 100000, gold: 20000000,
-    desc: 'Wipes every nation that is not you or your ally off the map. 20M gold, once per game.',
+    name: 'Antimatter Bomb', flags: 100000, gold: 75000000,
+    desc: 'Wipes the two biggest nations off the map (never you or your allies). 75M gold, once per game.',
   },
   image: {
     name: 'Custom Image', flags: 100000, gold: 0,

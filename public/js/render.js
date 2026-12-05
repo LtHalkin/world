@@ -1092,9 +1092,9 @@ export class Renderer {
       if (f.kind === 'antimatter') {
         if (age > 4) return false;
         // a white-out, then a violet shockwave racing across the whole world
-        if (age < 1.2) { ctx.fillStyle = `rgba(255,255,255,${0.95 * (1 - age / 1.2)})`; ctx.fillRect(0, 0, this.vw, this.vh); }
+        if (f.flash && age < 1.2) { ctx.fillStyle = `rgba(255,255,255,${0.95 * (1 - age / 1.2)})`; ctx.fillRect(0, 0, this.vw, this.vh); }
         const [sx, sy] = this.toScreen(f.x + 0.5, f.y + 0.5);
-        const k = age / 4, R = Math.max(this.vw, this.vh) * 1.6 * k;
+        const k = age / 4, R = Math.max(this.vw, this.vh) * 0.9 * k;
         ctx.beginPath(); ctx.arc(sx, sy, R, 0, Math.PI * 2);
         ctx.strokeStyle = `rgba(190,120,255,${0.9 * (1 - k)})`; ctx.lineWidth = 30 * (1 - k) + 4; ctx.stroke();
         ctx.fillStyle = `rgba(120,60,200,${0.25 * (1 - k)})`; ctx.fillRect(0, 0, this.vw, this.vh);

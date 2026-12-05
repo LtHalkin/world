@@ -1013,28 +1013,40 @@ export class Game {
     this.units.push(m);
   }
 
-  // Antimatter Bomb: every nation that isn't the launcher or an ally loses all its land.
+  // Antimatter Bomb: the two biggest nations (by land) that aren't the launcher or an
+  // ally are wiped off the map.
+  antimatterTargets(p) {
+    return this.players
+      .filter((q) => q && q.alive && q.id !== p.id && !this.allied(p.id, q.id))
+      .sort((a, b) => b.tiles - a.tiles || a.id - b.id)
+      .slice(0, 2).map((q) => q.id);
+  }
   antimatterState(p) {
     if (!this.hasPerk(p, 'antimatter')) return 'Unlock the Antimatter Bomb in the shop';
     if (!p.alive || !p.spawned || this.tick < this.spawnTicks) return 'Not available yet';
     if (p.antimatterUsed) return 'Already used this game';
     if (p.gold < this.costFor(p, 'antimatter')) return 'Not enough gold';
+    if (!this.antimatterTargets(p).length) return 'No nations to target';
     return null;
   }
   antimatter(p) {
     if (this.antimatterState(p)) return false;
     p.gold -= this.costFor(p, 'antimatter');
     p.antimatterUsed = true;
-    const spare = (id) => id === p.id || this.allied(p.id, id);
-    const doomed = this.players.filter((q) => q && q.alive && !spare(q.id)).map((q) => q.id);
+    const doomed = this.antimatterTargets(p);
     const D = new Set(doomed);
+    // the blasts are drawn where the doomed nations stood
+    doomed.forEach((id, i) => {
+      const q = this.players[id];
+      this.fx.push({ kind: 'antimatter', owner: p.id, flash: i === 0, x: q.sumX / q.tiles, y: q.sumY / q.tiles });
+    });
     // wars against the wiped nations end, and the troops come home
     for (const a of this.attacks) if (!a.dead && D.has(a.target)) { this.players[a.attacker].troops += a.troops; a.troops = 0; a.dead = true; }
     const O = this.owner;
     for (let t = 0; t < this.n; t++) if (O[t] && D.has(O[t])) this.conquer(t, 0);
     for (const id of doomed) { const q = this.players[id]; if (q.alive) this.eliminate(q, p.id); }
-    this.event(`${p.name} detonated an Antimatter Bomb — ${doomed.length} nation${doomed.length === 1 ? ' was' : 's were'} wiped off the map`, 'nuke', [p.id]);
-    this.fx.push({ kind: 'antimatter', owner: p.id, x: p.tiles ? p.sumX / p.tiles : this.w / 2, y: p.tiles ? p.sumY / p.tiles : this.h / 2 });
+    const names = doomed.map((id) => this.players[id].name).join(' and ');
+    this.event(`${p.name} detonated an Antimatter Bomb — ${names} ${doomed.length === 1 ? 'was' : 'were'} wiped off the map`, 'nuke', [p.id, ...doomed]);
     return true;
   }
 

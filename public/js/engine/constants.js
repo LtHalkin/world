@@ -30,7 +30,7 @@ export const UNITS_BUY = {
   hydrogen:   { name: 'Hydrogen Bomb', key: '9', base: 5000000, max: 5000000, desc: 'Blast radius 28' },
   // account unlocks (bought with flags), paid for in gold every time they are used
   scatter:    { name: 'Scattershot', key: '0', base: 10000000, max: 10000000, desc: 'A Hydrogen Bomb with four Atom Bombs around it', perk: true },
-  antimatter: { name: 'Antimatter Bomb', key: '-', base: 20000000, max: 20000000, desc: 'Wipes every nation except you and your allies. Once per game', perk: true },
+  antimatter: { name: 'Antimatter Bomb', key: '-', base: 75000000, max: 75000000, desc: 'Wipes the two biggest nations off the map (never you or your allies). Once per game', perk: true },
 };
 export const SCATTER_RING = 30;         // tiles from the centre to each Atom Bomb
 export function buildCost(type, n) {

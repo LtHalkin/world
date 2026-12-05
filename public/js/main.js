@@ -544,8 +544,8 @@ function fireAntimatter() {
   if (!g || !p) return;
   const err = g.antimatterState(p);
   if (err) return toast(err);
-  const allies = g.alliesOf(state.me).length;
-  if (!confirm(`Detonate the Antimatter Bomb for ${fmt(g.costFor(p, 'antimatter'))} gold?\n\nEvery nation except you${allies ? ' and your ' + allies + ' all' + (allies === 1 ? 'y' : 'ies') : ''} will be wiped off the map. You can only do this once per game.`)) return;
+  const names = g.antimatterTargets(p).map((id) => g.players[id].name).join(' and ');
+  if (!confirm(`Detonate the Antimatter Bomb for ${fmt(g.costFor(p, 'antimatter'))} gold?\n\n${names} will be wiped off the map. You can only do this once per game.`)) return;
   sendIntent({ t: 'antimatter' });
 }
 

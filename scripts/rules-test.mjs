@@ -216,18 +216,23 @@ ok(g.costFor(A, 'city') > c1, 'next cost scales with levels');
   ok(ms.length === 5 && ms.filter((m) => m.kind === 'hydrogen').length === 1 && ms.filter((m) => m.kind === 'atom').length === 4, 'one hydrogen + four atoms');
   ok(ms.filter((m) => m.kind === 'atom').every((m) => Math.hypot((m.to % w) - (tgt % w), ((m.to / w) | 0) - ((tgt / w) | 0)) === 30), 'atoms land 30 tiles from the centre');
   ok(before - Q.gold === 10000000, 'Scattershot costs 10M');
-  // Antimatter: allies survive, everyone else is wiped; once per game
+  // Antimatter: wipes the two biggest nations that aren't you or an ally; 75M; once per game
   g7.applyIntent(1, { t: 'ally', target: 3 }); const rq = g7.requests.find((r) => r.kind === 'ally' && r.to === 3);
   g7.applyIntent(3, { t: 'answer', req: rq.id, accept: true });
   ok(g7.allied(1, 3), 'A allied with C');
-  Q.gold = 2e7 - 1; ok(g7.antimatterState(Q) === 'Not enough gold', 'antimatter needs 20M');
-  Q.gold = 3e7;
+  // make C the biggest nation of all, so it would be a target if it weren't an ally
+  for (let t = 0, n = 0; t < g7.n && n < 4000; t++) if (g7.owner[t] === 0 && g7.type[t]) { g7.conquer(t, 3); n++; }
+  Q.gold = 75e6 - 1; ok(g7.antimatterState(Q) === 'Not enough gold', 'antimatter needs 75M');
+  Q.gold = 8e7;
+  const others = g7.players.filter((q) => q && q.alive && q.id !== 1 && q.id !== 3).sort((a, b) => b.tiles - a.tiles || a.id - b.id);
+  const expect = others.slice(0, 2).map((q) => q.id), aliveBefore = g7.players.filter((q) => q && q.alive).length;
+  ok(g7.antimatterTargets(Q).join() === expect.join(), 'targets are the two biggest non-allies (' + expect.join() + ')');
   const mine = Q.tiles, cTiles = g7.players[3].tiles;
-  ok(g7.antimatter(Q) && Q.gold === 1e7, 'antimatter detonated for 20M');
-  const alive = g7.players.filter((q) => q && q.alive).map((q) => q.id).sort();
-  ok(alive.join() === '1,3', 'only A and its ally C survive (' + alive.join() + ')');
-  ok(Q.tiles === mine && g7.players[3].tiles === cTiles, 'A and C keep their land');
-  ok(g7.owner.every((o) => o === 0 || o === 1 || o === 3), 'every other tile is unclaimed');
+  ok(g7.antimatter(Q) && Q.gold === 5e6, 'antimatter detonated for 75M');
+  ok(expect.every((id) => !g7.players[id].alive), 'both targets wiped');
+  ok(g7.players.filter((q) => q && q.alive).length === aliveBefore - 2, 'only two nations were wiped');
+  ok(Q.tiles === mine && g7.players[3].tiles === cTiles, 'A and its ally C keep their land');
+  ok(g7.owner.every((o) => !expect.includes(o)), 'the targets\' land is unclaimed');
   Q.gold = 1e8; ok(!g7.antimatter(Q) && g7.antimatterState(Q) === 'Already used this game', 'antimatter once per game');
   ok(!mk([]).antimatter(mk([]).players[1]), 'antimatter needs the unlock');
 }
