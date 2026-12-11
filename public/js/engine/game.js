@@ -2,11 +2,11 @@
 import {
   TERRAIN_COST, DIFFICULTY, BUILDINGS, UNITS_BUY, buildCost, CITY_TROOPS, FACTORY_GOLD, PORT_GOLD,
   DEFENSE_RADIUS, DEFENSE_MULT, SAM_RADIUS, SAM_RADIUS_LEVEL, SAM_RELOAD, SILO_RANGE, SILO_RANGE_LEVEL, SILO_RELOAD, STRUCT_SPACING, NUKES,
-  BOAT_SPEED, MAX_BOATS, TRADE_INTERVAL, BATTLESHIP, SPAWN_RADIUS, MAX_LEVEL, ALLY_REQUEST_TICKS, GOLD_REQUEST_SHARE, GOLD_REQUEST_COOLDOWN, BETRAYAL_TICKS, BETRAYAL_LOSS, WAR_DELAY, WAR_TICKS, WAR_CALL_COOLDOWN, REINFORCE_COST, REINFORCE_SHARE, SCATTER_RING, REINFORCE_COOLDOWN, REINFORCE_CAP, RAIL_RADIUS, RAIL_RADIUS_LEVEL, TRAIN_INTERVAL, TRAIN_SPEED, TRAIN_GOLD, TRAIN_GOLD_LEVEL, MAX_TRAINS, START_TROOPS, START_GOLD, WIN_SHARE, TICKS_PER_SEC,
+  BOAT_SPEED, MAX_BOATS, TRADE_INTERVAL, BATTLESHIP, SPAWN_RADIUS, MAX_LEVEL, ALLY_REQUEST_TICKS, GOLD_REQUEST_SHARE, GOLD_REQUEST_COOLDOWN, BETRAYAL_TICKS, BETRAYAL_LOSS, WAR_DELAY, WAR_CALL_COOLDOWN, PEACE_MAX, PEACE_COOLDOWN, REINFORCE_COST, REINFORCE_SHARE, SCATTER_RING, REINFORCE_COOLDOWN, REINFORCE_CAP, RAIL_RADIUS, RAIL_RADIUS_LEVEL, TRAIN_INTERVAL, TRAIN_SPEED, TRAIN_GOLD, TRAIN_GOLD_LEVEL, MAX_TRAINS, START_TROOPS, START_GOLD, WIN_SHARE, TICKS_PER_SEC,
 } from './constants.js';
 import { RNG, Heap } from './util.js';
 import { SeaSearch } from './sea.js';
-import { botThink, botAnswerAlliance, botAnswerGold, botAnswerCall } from './ai.js';
+import { botThink, botAnswerAlliance, botAnswerGold, botAnswerCall, botAnswerPeace } from './ai.js';
 
 // Sea-distance landmarks depend only on the terrain, so they are computed once per map
 // and shared by every game on it (see Game.prepareMap).
@@ -65,7 +65,8 @@ export class Game {
     this.gScore = new Int32Array(n);
     this.heap = new Heap(4096);
     this.alliances = new Map();   // pairKey -> { a, b, since, goldAt: {} }
-    this.coalitions = [];         // { id, leader, target, members: [ids], start, until } — who is at war with whom
+    this.atWar = new Map();       // pairKey -> { a, b, since, start, by, peaceAt } — lasts until peace
+    this.peace = new Map();       // pairKey -> { since }: no fighting until someone declares war
     this.wars = new Map();        // pairKey -> tick the declared war starts (former allies)
     this.requests = [];           // pending { id, kind: 'ally'|'gold', from, to, tick }
     this.rails = new Map();       // player id -> railway edges [{ a, b, owner, path }]
@@ -264,6 +265,17 @@ export class Game {
     for (const a of this.attacks) if (a.attacker === p.id) a.dead = true;
     this.units = this.units.filter((u) => u.owner !== p.id);
     for (const [k, al] of this.alliances) if (al.a === p.id || al.b === p.id) this.alliances.delete(k);
+    for (const [k, w] of this.atWar) if (w.a === p.id || w.b === p.id) this.atWar.delete(k);
+    for (const k of [...this.peace.keys()]) if (Math.floor(k / 65536) === p.id || k % 65536 === p.id) this.peace.delete(k);
+    // total destruction: the nation that takes its last land seizes everything left
+    const looter = by && by !== p.id ? this.players[by] : null;
+    if (looter && looter.alive && p.gold > 0) {
+      const gold = Math.floor(p.gold);
+      looter.gold += gold;
+      p.gold = 0;
+      this.fx.push({ kind: 'goldGift', to: looter.id, from: p.id, amount: gold });
+      this.event(`${looter.name} seized ${gold >= 1000 ? Math.round(gold / 1000) + 'K' : gold} gold from the ruins of ${p.name}`, 'loot', [by, p.id]);
+    }
     this.requests = this.requests.filter((r) => r.from !== p.id && r.to !== p.id);
     this.railDirty.add(p.id);
     const killer = by ? this.players[by] : null;
@@ -342,6 +354,8 @@ export class Game {
     if (a.betray && a.betray.target === b.id) a.betray = null;
     if (b.betray && b.betray.target === a.id) b.betray = null;
     this.wars.delete(this.pairKey(a.id, b.id));
+    this.atWar.delete(this.pairKey(a.id, b.id));
+    this.peace.delete(this.pairKey(a.id, b.id));
     this.event(`${a.name} and ${b.name} formed an alliance`, 'ally', [a.id, b.id]);
   }
 
@@ -366,64 +380,120 @@ export class Game {
     this.event(`${p.name} broke the alliance with ${this.players[tid].name}`, 'allyBreak', [p.id, tid]);
   }
 
-  // Declaring war ends an alliance openly: after WAR_DELAY ticks the two may fight, and
-  // nobody's troops desert (that only happens to a silent break followed by an attack).
+  // ---- war and peace ------------------------------------------------------
+  // A war lasts until the two sign a peace deal or one of them is destroyed.
+  // Attacking (or nuking) a nation you aren't at war with starts one. Allies and
+  // nations at peace can't be attacked until someone declares war: fighting then
+  // starts WAR_DELAY ticks later, with no betrayal penalty.
+  atWarWith(a, b) { return a !== b && a > 0 && b > 0 && this.atWar.has(this.pairKey(a, b)); }
+  atPeace(a, b) { return a !== b && a > 0 && b > 0 && this.peace.has(this.pairKey(a, b)); }
+  warEntry(a, b) { return this.atWar.get(this.pairKey(a, b)); }
+  enemiesOf(id) {
+    const out = [];
+    for (const w of this.atWar.values()) { if (w.a === id) out.push(w.b); else if (w.b === id) out.push(w.a); }
+    return out;
+  }
+  // may p send troops or missiles at tid right now?
+  canFight(p, tid) { return !tid || !(this.allied(p, tid) || this.atPeace(p, tid) || this.warWait(p, tid)); }
+  startWar(p, tid, start = this.tick, text = null) {
+    const k = this.pairKey(p.id, tid);
+    if (this.atWar.has(k)) return this.atWar.get(k);
+    const q = this.players[tid];
+    const w = { a: Math.min(p.id, tid), b: Math.max(p.id, tid), since: this.tick, start, by: p.id, peaceAt: {} };
+    this.atWar.set(k, w);
+    this.peace.delete(k);
+    if (text !== false) this.event(text || `${p.name} went to war with ${q.name}`, 'war', [p.id, tid]);
+    return w;
+  }
+  // the formal way: ends an alliance or a peace deal openly
   declareWar(p, tid) {
     const q = this.players[tid];
-    if (!q || !q.alive || !p.alive || !this.allied(p.id, tid)) return false;
+    if (!q || !q.alive || !p.alive || q === p || this.tick < this.spawnTicks) return false;
     const k = this.pairKey(p.id, tid);
+    if (this.atWar.has(k)) return false;
+    if (!this.alliances.has(k) && !this.peace.has(k)) { this.startWar(p, tid); return true; }
     this.alliances.delete(k);
+    this.peace.delete(k);
     this.wars.set(k, this.tick + WAR_DELAY);
     if (p.betray && p.betray.target === tid) p.betray = null;
     this.requests = this.requests.filter((r) => !((r.from === p.id && r.to === tid) || (r.from === tid && r.to === p.id)));
-    this.event(`${p.name} declared war on ${q.name} — fighting starts in ${Math.round(WAR_DELAY / TICKS_PER_SEC)}s`, 'war', [p.id, tid]);
-    this.openWar(p, tid, this.tick + WAR_DELAY);
+    this.startWar(p, tid, this.tick + WAR_DELAY, `${p.name} declared war on ${q.name} — fighting starts in ${Math.round(WAR_DELAY / TICKS_PER_SEC)}s`);
     return true;
   }
-
-  // ---- wars: a leader, its target, and the allies who joined in
-  warOf(leader, target) { return this.coalitions.find((c) => c.leader === leader && c.target === target); }
-  // every live war that player id fights in, on either side
-  warsFor(id) { return this.coalitions.filter((c) => c.target === id || c.members.includes(id)); }
-  // true if a is fighting alongside b against target
-  atWarWith(a, b) { return this.coalitions.some((c) => (c.target === b && c.members.includes(a)) || (c.target === a && c.members.includes(b))); }
-  openWar(p, tid, start = this.tick) {
-    let c = this.warOf(p.id, tid);
-    if (c) c.until = Math.max(c.until, start + WAR_TICKS);
-    else this.coalitions.push(c = { id: this.nextId++, leader: p.id, target: tid, members: [p.id], start, until: start + WAR_TICKS });
-    return c;
+  // terms: percentages; positive = the other side (tid) pays p, negative = p pays them
+  proposePeace(p, tid, gold, troops) {
+    const q = this.players[tid];
+    const w = q && this.warEntry(p.id, tid);
+    if (!w || !p.alive || !q.alive) return;
+    gold = Math.max(-PEACE_MAX, Math.min(PEACE_MAX, Math.round(+gold || 0)));
+    troops = Math.max(-PEACE_MAX, Math.min(PEACE_MAX, Math.round(+troops || 0)));
+    if (this.tick - (w.peaceAt[p.id] ?? -1e9) < PEACE_COOLDOWN || this.pendingRequest('peace', p.id, tid)) return;
+    w.peaceAt[p.id] = this.tick;
+    if (q.isBot) {
+      if (botAnswerPeace(this, q, p, gold, troops)) this.makePeace(p, q, gold, troops);
+      else this.event(`${q.name} rejected ${p.name}'s peace terms`, 'peaceNo', [p.id, tid]);
+      return;
+    }
+    this.requests.push({ id: this.nextId++, kind: 'peace', from: p.id, to: tid, gold, troops, tick: this.tick });
+    this.event(`${p.name} offered ${q.name} peace`, 'peaceReq', [p.id, tid]);
+  }
+  makePeace(a, b, gold, troops) {
+    const k = this.pairKey(a.id, b.id);
+    if (!this.atWar.has(k)) return;
+    this.atWar.delete(k);
+    this.wars.delete(k);
+    this.peace.set(k, { since: this.tick });
+    for (const at of this.attacks) {
+      if (at.dead) continue;
+      if ((at.attacker === a.id && at.target === b.id) || (at.attacker === b.id && at.target === a.id)) {
+        this.players[at.attacker].troops += at.troops; at.troops = 0; at.dead = true;
+      }
+    }
+    const paid = [];
+    const pay = (pct, key, label) => {
+      if (!pct) return;
+      const from = pct > 0 ? b : a, to = pct > 0 ? a : b;
+      const amount = Math.floor(from[key] * Math.abs(pct) / 100);
+      from[key] -= amount; to[key] += amount;
+      paid.push(`${from.name} paid ${Math.abs(pct)}% of its ${label} (${amount >= 1000 ? Math.round(amount / 1000) + 'K' : amount})`);
+      if (key === 'gold') this.fx.push({ kind: 'goldGift', to: to.id, from: from.id, amount });
+    };
+    pay(gold, 'gold', 'gold');
+    pay(troops, 'troops', 'troops');
+    this.event(`${a.name} and ${b.name} made peace${paid.length ? ' — ' + paid.join(', ') : ''}`, 'peace', [a.id, b.id]);
   }
   callAllies(p, tid) {
     const q = this.players[tid];
     if (!q || !q.alive || !p.alive || q === p || this.tick < this.spawnTicks) return;
-    if (this.allied(p.id, tid) || this.tick - p.calledAt < WAR_CALL_COOLDOWN) return;
-    const allies = this.alliesOf(p.id).filter((id) => this.players[id].alive && !this.allied(id, tid));
+    if (!this.canFight(p.id, tid) || this.tick - p.calledAt < WAR_CALL_COOLDOWN) return;
+    const allies = this.alliesOf(p.id).filter((id) => this.players[id].alive && !this.allied(id, tid) && !this.atPeace(id, tid));
     if (!allies.length) return;
     p.calledAt = this.tick;
-    const c = this.openWar(p, tid);
+    this.startWar(p, tid);
     this.event(`${p.name} called ${allies.length === 1 ? this.players[allies[0]].name : allies.length + ' allies'} to war against ${q.name}`, 'warCall', [p.id, tid]);
     for (const id of allies) {
-      if (c.members.includes(id)) continue;
       const a = this.players[id];
+      if (this.atWarWith(id, tid)) continue;
       if (a.isBot) {
-        if (botAnswerCall(this, a, p, q)) this.joinWar(c, a, (DIFFICULTY[a.diff] || DIFFICULTY.medium).ratio);
+        if (botAnswerCall(this, a, p, q)) this.joinWar(a, tid, p.id, (DIFFICULTY[a.diff] || DIFFICULTY.medium).ratio);
         else this.event(`${a.name} refused to join ${p.name}'s war against ${q.name}`, 'allyNo', [p.id, id]);
-      } else if (!this.requests.some((r) => r.kind === 'war' && r.to === id && r.war === c.id)) {
-        this.requests.push({ id: this.nextId++, kind: 'war', from: p.id, to: id, target: tid, war: c.id, tick: this.tick });
+      } else if (!this.requests.some((r) => r.kind === 'war' && r.to === id && r.target === tid)) {
+        this.requests.push({ id: this.nextId++, kind: 'war', from: p.id, to: id, target: tid, tick: this.tick });
       }
     }
   }
-  joinWar(c, a, ratio = 0) {
-    if (c.members.includes(a.id) || !a.alive || this.allied(a.id, c.target)) return;
-    c.members.push(a.id);
-    const L = this.players[c.leader], T = this.players[c.target];
-    this.event(`${a.name} joined ${L.name}'s war against ${T.name}`, 'warJoin', [a.id, c.leader, c.target]);
-    if (ratio > 0) this.assault(a, c.target, ratio);
+  joinWar(a, tid, leader, ratio = 0) {
+    if (!a.alive || !this.players[tid].alive || !this.canFight(a.id, tid)) return;
+    const L = this.players[leader], T = this.players[tid];
+    this.startWar(a, tid, this.tick, false);
+    this.event(`${a.name} joined ${L.name}'s war against ${T.name}`, 'warJoin', [a.id, leader, tid]);
+    if (a.isBot) a.focus = { target: tid, until: this.tick + 900 };
+    if (ratio > 0) this.assault(a, tid, ratio);
   }
   // attack a nation wherever we can reach it: over the border, else by boat
   assault(p, tid, ratio) {
     const q = this.players[tid];
-    if (!q.alive || !q.border.length || this.warWait(p.id, tid)) return;
+    if (!q.alive || !q.border.length || !this.canFight(p.id, tid)) return;
     let tile = -1;
     if (this.bordersPlayer(p, tid)) {
       const w = this.w, B = p.border;
@@ -433,14 +503,6 @@ export class Game {
       }
     } else tile = q.border[this.rng.int(q.border.length)];
     if (tile >= 0) this.launchAttack(p, tile, ratio);
-  }
-  stepWars() {
-    this.coalitions = this.coalitions.filter((c) => {
-      const T = this.players[c.target];
-      if (this.tick >= c.until || !T.alive) return false;
-      c.members = c.members.filter((id) => this.players[id].alive && !this.allied(id, c.target));
-      return c.members.length > 0;
-    });
   }
   // ticks until a declared war between a and b starts (0: they may fight)
   warWait(a, b) {
@@ -482,9 +544,11 @@ export class Game {
       if (accept) this.formAlliance(from, p);
       else this.event(`${p.name} declined an alliance with ${from.name}`, 'allyNo', [r.from, p.id]);
     } else if (r.kind === 'war') {
-      const c = this.coalitions.find((c) => c.id === r.war);
-      if (accept && c && this.allied(p.id, r.from)) this.joinWar(c, p, ratio);
+      if (accept && this.allied(p.id, r.from)) this.joinWar(p, r.target, r.from, ratio);
       else if (!accept) this.event(`${p.name} refused to join ${from.name}'s war against ${this.players[r.target].name}`, 'allyNo', [r.from, p.id]);
+    } else if (r.kind === 'peace') {
+      if (accept) this.makePeace(from, p, r.gold, r.troops);
+      else this.event(`${p.name} rejected ${from.name}'s peace terms`, 'peaceNo', [r.from, p.id]);
     } else if (r.kind === 'gold') {
       if (accept && this.allied(p.id, r.from)) this.giveGold(p, from);
       else this.event(`${p.name} refused to send gold to ${from.name}`, 'allyNo', [r.from, p.id]);
@@ -495,7 +559,7 @@ export class Game {
   // which defects to the victim. Returns false if the attack must not happen at all.
   checkHostility(p, tid) {
     if (!tid) return true;
-    if (this.allied(p.id, tid) || this.warWait(p.id, tid)) return false;
+    if (!this.canFight(p.id, tid)) return false;
     if (p.betray && p.betray.target === tid && this.tick <= p.betray.until) {
       const q = this.players[tid];
       const lost = Math.floor(p.troops * BETRAYAL_LOSS);
@@ -504,6 +568,7 @@ export class Game {
       this.event(`${p.name} betrayed ${q.name} — ${lost >= 1000 ? Math.round(lost / 1000) + 'K' : lost} troops deserted to ${q.name}`, 'betray', [p.id, tid]);
     }
     p.lastAttackTick = this.tick;
+    if (!this.atWarWith(p.id, tid)) this.startWar(p, tid);
     return true;
   }
 
@@ -513,7 +578,7 @@ export class Game {
     const tid = this.owner[tile];
     if (tid === p.id) return;
     if (tid && !this.players[tid].alive) return;
-    if (this.allied(p.id, tid) || this.warWait(p.id, tid)) return;
+    if (!this.canFight(p.id, tid)) return;
     ratio = Math.max(0.01, Math.min(1, +ratio || 0.25));
     if (Math.floor(p.troops * ratio) < 1) return;
     if (this.bordersPlayer(p, tid)) {
@@ -742,7 +807,7 @@ export class Game {
   planBoat(p, tile) {
     if (p.boats >= MAX_BOATS) return null;
     const shore = this.nearestShore(tile);
-    if (shore < 0 || this.allied(p.id, this.owner[shore]) || this.warWait(p.id, this.owner[shore])) return null;
+    if (shore < 0 || !this.canFight(p.id, this.owner[shore])) return null;
     const pid = p.id, O = this.owner, w = this.w, h = this.h;
     // our closest coast on the same water: none means no boat can get there, so stop
     // here instead of flooding a whole ocean; otherwise aim the search at it
@@ -1261,7 +1326,7 @@ export class Game {
       if (v.dead || v.owner === u.owner || v.type === 'missile' || v.type === 'train') continue;
       const t = this.unitTile(v);
       const dx = (t % w) - x, dy = ((t / w) | 0) - y, d = dx * dx + dy * dy;
-      if (d <= r2 && d < bd && !this.allied(v.owner, u.owner) && !this.warWait(v.owner, u.owner)) { bd = d; best = v; } // range first: cheap
+      if (d <= r2 && d < bd && !this.allied(v.owner, u.owner) && !this.atPeace(v.owner, u.owner) && !this.warWait(v.owner, u.owner)) { bd = d; best = v; } // range first: cheap
     }
     if (!best) return;
     u.cooldown = BATTLESHIP.cooldown;
@@ -1361,6 +1426,7 @@ export class Game {
       case 'gold': return this.requestGold(p, Math.floor(+it.target));
       case 'answer': return this.answerRequest(p, Math.floor(+it.req), !!it.accept, Math.max(0, Math.min(1, +it.ratio || 0)));
       case 'callWar': return this.callAllies(p, Math.floor(+it.target));
+      case 'peace': return this.proposePeace(p, Math.floor(+it.target), it.gold, it.troops);
       case 'leave':
         if (p.human) { p.isBot = true; p.diff = 'medium'; p.left = true; this.event(`${p.name} left the game`, 'info', [pid]); }
         return;
@@ -1420,7 +1486,6 @@ export class Game {
       if ((this.tick + p.thinkOffset) % think === 0) botThink(this, p);
     }
     if (this.requests.length && this.tick % 5 === 0) this.requests = this.requests.filter((r) => this.tick - r.tick < ALLY_REQUEST_TICKS);
-    if (this.coalitions.length && this.tick % 5 === 0) this.stepWars();
     if (this.tick % 10 === 0) this.checkWin();
   }
 

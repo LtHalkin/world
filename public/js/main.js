@@ -1,8 +1,9 @@
 // App controller: menus, lobby, chat, game loop, input and HUD.
 import { Game } from './engine/game.js';
+import { peaceChance } from './engine/ai.js';
 import {
   TICK_MS, BUILDINGS, UNITS_BUY, NUKES, WIN_SHARE, REINFORCE_COST, REINFORCE_COOLDOWN, MAX_LEVEL, DIFFICULTY,
-  CITY_TROOPS, FACTORY_GOLD, PORT_GOLD, ALLY_REQUEST_TICKS, GOLD_REQUEST_SHARE, GOLD_REQUEST_COOLDOWN, BETRAYAL_LOSS, WAR_DELAY, WAR_TICKS, WAR_CALL_COOLDOWN,
+  CITY_TROOPS, FACTORY_GOLD, PORT_GOLD, ALLY_REQUEST_TICKS, GOLD_REQUEST_SHARE, GOLD_REQUEST_COOLDOWN, BETRAYAL_LOSS, WAR_DELAY, WAR_CALL_COOLDOWN, PEACE_COOLDOWN,
   TRAIN_GOLD, TRAIN_GOLD_LEVEL,
 } from './engine/constants.js';
 import { Renderer, fmt, css, playerColor } from './render.js';
@@ -163,6 +164,12 @@ function showScreen(name) {
 }
 
 $('playSingle').onclick = () => {
+  const btn = $('playSingle');
+  if (btn.classList.contains('busy')) return;
+  btn.classList.add('busy');
+  setTimeout(() => { btn.classList.remove('busy'); launchSingle(); }, 380);
+};
+function launchSingle() {
   const cfg = {
     seed: (Math.random() * 4294967295) >>> 0,
     humans: [playerProfile(playerName())],
@@ -188,6 +195,7 @@ $('joinRoom').onclick = () => {
   const code = $('codeInput').value.trim().toUpperCase();
   const ok = /^[A-Z0-9]{4,12}$/.test(code);
   $('joinError').textContent = ok ? '' : 'Enter a valid room code (4–12 letters or numbers)';
+  if (!ok) replay(document.querySelector('.join-row'), 'shake-x');
   $('codeInput').toggleAttribute('aria-invalid', !ok);
   if (ok) joinRoom(code);
   else toast('Enter a valid room code');
@@ -359,6 +367,7 @@ function startGame(cfg, me) {
   state.warsSeen = new Set();
   state.answered = new Set();
   state.flash = null;
+  closePeace();
   state.lastRank = 0;
   state.lastGold = null;
   state.lastTroops = null;
@@ -371,6 +380,7 @@ function startGame(cfg, me) {
   $('btnPause').classList.toggle('hidden', !state.local);
   setPaused(false);
   $('btnSpeed').querySelector('span').textContent = '1x';
+  attract = null;
   renderer.setGame(state.game, me);
   renderer.allies = new Set();
   renderer.fitWorld();
@@ -449,6 +459,7 @@ function step(now) {
     }
     updateHud();
   } else if (renderer.map && (state.mode === 'menu' || state.mode === 'lobby')) {
+    stepAttract(dt);
     homeCamera(now);
   } else if (renderer.map) {
     // slow drift across the world behind the menus
@@ -618,7 +629,7 @@ function buildValid() {
 
 // ------------------------------------------------------------------ HUD
 let hudTick = -1;
-const FEED_ICON = { ally: '🤝', allyNo: '✋', allyBreak: '💔', betray: '🗡️', war: '⚔️', warCall: '📣', warJoin: '⚔️', gold: '💰', allyReq: '📨', nuke: '☢️', elim: '💀', win: '🏆', naval: '⚓', sam: '🛡️', boat: '⛵', info: '📢' };
+const FEED_ICON = { ally: '🤝', allyNo: '✋', allyBreak: '💔', betray: '🗡️', war: '⚔️', warCall: '📣', warJoin: '⚔️', peace: '🕊️', peaceReq: '🕊️', peaceNo: '✋', loot: '💰', gold: '💰', allyReq: '📨', nuke: '☢️', elim: '💀', win: '🏆', naval: '⚓', sam: '🛡️', boat: '⛵', info: '📢' };
 function updateHud() {
   const g = state.game, p = myPlayer();
   if (!g || !p) return;
@@ -698,6 +709,7 @@ function updateHud() {
   // alliances
   const allies = g.alliesOf(state.me);
   renderer.allies = new Set(allies);
+  renderer.setWarSet(g.enemiesOf(state.me));
   setText('allyCount', '🤝 ' + allies.length);
   updateRequests();
   updateWars();
@@ -728,18 +740,21 @@ function updateHud() {
     const e = g.events[state.feedSeen++];
     if (g.tick - e.tick > 60) continue;
     const mine = e.pids.includes(state.me);
-    if (!(mine || e.kind === 'elim' || e.kind === 'nuke' || e.kind === 'win' || e.kind === 'info' || e.kind === 'betray' || e.kind === 'war')) continue;
+    if (!(mine || e.kind === 'elim' || e.kind === 'nuke' || e.kind === 'win' || e.kind === 'info' || e.kind === 'betray')) continue;
     if (e.kind === 'elim' && !mine && g.players.length > 30 && Math.random() < 0.5) continue;
     if (e.kind === 'allyReq' && e.pids[1] === state.me) continue; // shown as a request card
     let cls = '';
     if (e.kind === 'nuke') cls = 'nuke';
-    else if (e.kind === 'ally' || e.kind === 'allyReq' || e.kind === 'gold') cls = 'ally';
+    else if (e.kind === 'ally' || e.kind === 'allyReq' || e.kind === 'gold' || e.kind === 'peace' || e.kind === 'peaceReq') cls = 'ally';
     else if (mine) cls = e.pids[0] === state.me && e.kind !== 'elim' && e.kind !== 'betray' && e.kind !== 'allyNo' ? 'good' : 'bad';
     if (e.kind === 'elim' && e.pids[1] === state.me) cls = 'good';
     if (e.kind === 'betray' && e.pids[1] === state.me) cls = 'good';
     if (e.kind === 'warJoin') cls = e.pids[2] === state.me ? 'bad' : 'good';
     if (e.kind === 'warCall') cls = e.pids[1] === state.me ? 'bad' : 'good';
-    if (e.kind === 'war' && e.pids[1] === state.me) { cls = 'bad'; toast(`${g.players[e.pids[0]].name} declared war on you!`); }
+    if (e.kind === 'war' && e.pids[1] === state.me) cls = 'bad';
+    if (e.kind === 'loot') cls = e.pids[0] === state.me ? 'good' : 'bad';
+    if (e.kind === 'peaceReq' && e.pids[1] === state.me) continue; // shown as a request card
+    if (mine && g.tick - e.tick < 15) celebrate(e);
     const d = document.createElement('div');
     d.className = 'feed-item ' + cls;
     d.innerHTML = `<span class="fi">${FEED_ICON[e.kind] || '•'}</span><span>${esc(e.text)}</span>`;
@@ -772,28 +787,120 @@ placeWarBanner();
 function updateWars() {
   const g = state.game, me = state.me, el = $('warBanner');
   const name = (id) => esc(g.players[id].name);
+  const allies = g.alliesOf(me);
+  const wars = g.enemiesOf(me).map((id) => ({ id, w: g.warEntry(me, id) })).sort((a, b) => b.w.since - a.w.since);
   const rows = [];
-  for (const c of g.warsFor(me)) {
-    const wait = Math.max(0, c.start - g.tick), left = Math.max(0, c.until - Math.max(g.tick, c.start));
-    const def = c.target === me;
-    const foes = def ? c.members : [c.target];
-    const friends = def ? [] : c.members.filter((id) => id !== me);
-    if (!wait && !state.warsSeen.has(c.id)) {
-      state.warsSeen.add(c.id);
-      replay($('centerMsg').querySelector('.big'), 'punch');
-      state.flash = { big: 'WAR!', small: def ? `${foes.map((id) => g.players[id].name).join(' and ')} ${foes.length > 1 ? 'are' : 'is'} at war with you` : `You are at war with ${g.players[c.target].name}`, until: performance.now() + 3000 };
+  for (const { id, w } of wars) {
+    const wait = Math.max(0, w.start - g.tick);
+    const key = g.pairKey(me, id) + ':' + w.since;
+    if (!wait && !state.warsSeen.has(key)) {
+      state.warsSeen.add(key);
+      if (g.tick - w.start < 30) {
+        replay($('centerMsg').querySelector('.big'), 'punch');
+        state.flash = { big: 'WAR!', small: w.by === me ? `You are at war with ${g.players[id].name}` : `${g.players[id].name} went to war with you`, until: performance.now() + 3000 };
+      }
     }
-    const secs = Math.ceil(left / 10);
+    if (rows.length >= 3) continue;
+    const secs = Math.floor((g.tick - w.start) / 10);
     const t = wait ? `starts in ${Math.ceil(wait / 10)}s` : `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
-    const sub = def
-      ? (foes.length > 1 ? 'Allied nations are attacking you together' : `${name(foes[0])} has gone to war with you`)
-      : friends.length ? `Fighting with you: ${friends.map(name).join(', ')}`
-      : c.leader === me ? `Right-click ${name(c.target)} to call your allies in` : '';
-    rows.push(`<div class="wb ${wait ? 'wait' : ''}"><div class="wb-top">⚔️ ${def ? 'UNDER ATTACK BY' : 'AT WAR WITH'} <b>${foes.map(name).join(' + ')}</b><span class="wb-t">${t}</span></div>${sub ? `<div class="wb-sub">${sub}</div>` : ''}</div>`);
+    const friends = allies.filter((a) => g.atWarWith(a, id));
+    const sub = friends.length ? `Fighting with you: ${friends.map(name).join(', ')}` : w.by === me ? 'You started this war' : `${name(id)} started this war`;
+    rows.push(`<div class="wb ${wait ? 'wait' : ''}" data-key="${id}" data-enemy="${id}"><div class="wb-top">⚔️ AT WAR WITH <b>${name(id)}</b><span class="wb-t">${t}</span></div><div class="wb-sub"><span>${sub}</span><span class="wb-peace">🕊️ Peace</span></div></div>`);
   }
-  const html = rows.slice(0, 2).join('');
+  if (wars.length > 3) rows.push(`<div class="wb-more" data-key="more">+ ${wars.length - 3} more war${wars.length > 4 ? 's' : ''}: ${wars.slice(3, 6).map((x) => name(x.id)).join(', ')}${wars.length > 6 ? '…' : ''}</div>`);
+  const html = rows.join('');
   patch(el, html);
   el.classList.toggle('hidden', !html);
+  if (state.peaceUI) renderPeace();
+}
+$('warBanner').addEventListener('click', (e) => {
+  const row = e.target.closest('[data-enemy]');
+  if (row) openPeace(+row.dataset.enemy);
+});
+
+// ---- peace deals: pick terms, see how likely a bot is to accept, send the offer
+const PEACE_STEPS = [-25, -10, 0, 10, 25, 50]; // + they pay us, - we pay them
+function openPeace(id) {
+  const g = state.game;
+  if (!g || !g.atWarWith(state.me, id)) return;
+  closeCtx();
+  state.peaceUI = { id, gold: 0, troops: 0 };
+  const el = $('peaceModal');
+  el._html = null;
+  el.classList.remove('hidden');
+  replay(el.firstElementChild || el, 'opening');
+  renderPeace();
+}
+function closePeace() {
+  state.peaceUI = null;
+  $('peaceModal').classList.add('hidden');
+}
+function termsText(payer, payee, pct, what, amount) {
+  return `${payer} pay${payer === 'You' ? '' : 's'} ${pct}% of ${payer === 'You' ? 'your' : 'their'} ${what} <b>(${fmt(amount)})</b>`;
+}
+function renderPeace() {
+  const g = state.game, me = myPlayer(), P = state.peaceUI, el = $('peaceModal');
+  if (!P) return;
+  const q = g.players[P.id], w = g.warEntry(state.me, P.id);
+  if (!q.alive || !w || !me.alive) { closePeace(); return; }
+  const wait = Math.max(0, PEACE_COOLDOWN - (g.tick - (w.peaceAt[state.me] ?? -1e9)));
+  const pending = g.pendingRequest('peace', state.me, P.id);
+  const secs = Math.max(0, Math.floor((g.tick - w.start) / 10));
+  const bar = (a, b) => { const t = a + b || 1; return `<div class="pz-bar"><i style="width:${(a / t) * 100}%;background:${css(renderer.colors[state.me])}"></i><i style="width:${(b / t) * 100}%;background:${css(renderer.colors[P.id])}"></i></div>`; };
+  const seg = (key) => PEACE_STEPS.map((v) => `<button data-term="${key}" data-v="${v}" class="${P[key] === v ? 'on' : ''} ${v < 0 ? 'give' : v > 0 ? 'take' : ''}">${v === 0 ? 'None' : v < 0 ? `You ${-v}%` : `They ${v}%`}</button>`).join('');
+  const lines = [];
+  const add = (pct, what, key) => {
+    if (!pct) return;
+    if (pct > 0) lines.push(termsText(esc(q.name), 'you', pct, what, q[key] * pct / 100));
+    else lines.push(termsText('You', esc(q.name), -pct, what, me[key] * -pct / 100));
+  };
+  add(P.gold, 'gold', 'gold'); add(P.troops, 'troops', 'troops');
+  let odds = '';
+  if (q.isBot) {
+    const c = peaceChance(g, q, me, P.gold, P.troops);
+    odds = `<div class="pz-odds ${c > 0.66 ? 'good' : c > 0.33 ? 'mid' : 'bad'}"><span>${c > 0.66 ? 'Likely to accept' : c > 0.33 ? 'Might accept' : 'Unlikely to accept'}</span><div class="pz-meter"><i style="width:${Math.round(c * 100)}%"></i></div></div>`;
+  } else odds = `<div class="pz-odds mid"><span>${esc(q.name)} decides — the offer lasts 20s</span></div>`;
+  const html = `<div class="pz-card">
+    <div class="pz-head"><div class="nation-badge" style="background:${css(renderer.colors[P.id])}">${esc((q.name[0] || '?').toUpperCase())}</div>
+      <div><div class="pz-title">🕊️ Peace with ${esc(q.name)}</div><div class="pz-sub">At war for ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')} · ${w.by === state.me ? 'you started it' : 'they started it'}</div></div>
+      <button class="pz-x" data-pz="close" aria-label="Close">✕</button></div>
+    <div class="pz-vs"><div class="pz-row"><span>Troops</span><span>${fmt(me.troops)} vs ${fmt(q.troops)}</span></div>${bar(me.troops, q.troops)}
+      <div class="pz-row"><span>Land</span><span>${((me.tiles / g.landTotal) * 100).toFixed(1)}% vs ${((q.tiles / g.landTotal) * 100).toFixed(1)}%</span></div>${bar(me.tiles, q.tiles)}
+      <div class="pz-row"><span>Gold</span><span>${fmt(me.gold)} vs ${fmt(q.gold)}</span></div>${bar(me.gold, q.gold)}</div>
+    <div class="pz-label">Gold</div><div class="pz-seg">${seg('gold')}</div>
+    <div class="pz-label">Troops</div><div class="pz-seg">${seg('troops')}</div>
+    <div class="pz-terms">${lines.length ? lines.join('<br>') : 'A white peace: nobody pays anything'}</div>
+    ${odds}
+    <button class="pz-send" data-pz="send" ${wait || pending ? 'disabled' : ''}>${pending ? 'Offer sent — waiting for an answer…' : wait ? `You can offer again in ${Math.ceil(wait / 10)}s` : 'Send peace offer'}</button>
+    <div class="pz-foot">Peace stops all fighting between you. Breaking it later takes a declaration of war with a 10s warning. Wipe them out instead and you take all their gold.</div>
+  </div>`;
+  patch(el, html);
+}
+$('peaceModal').addEventListener('click', (e) => {
+  const P = state.peaceUI;
+  if (!P) return;
+  if (e.target === $('peaceModal')) return closePeace();
+  const t = e.target.closest('[data-term]');
+  if (t) { P[t.dataset.term] = +t.dataset.v; renderPeace(); return; }
+  const b = e.target.closest('[data-pz]');
+  if (!b || b.disabled) return;
+  if (b.dataset.pz === 'close') closePeace();
+  else if (b.dataset.pz === 'send') {
+    sendIntent({ t: 'peace', target: P.id, gold: P.gold, troops: P.troops });
+    toast(`Peace offer sent to ${state.game.players[P.id].name}`, false);
+    setTimeout(() => { if (state.peaceUI) renderPeace(); }, 250);
+  }
+});
+
+// terms of a peace offer as the receiver sees them (positive % = the receiver pays)
+function peaceTermsFor(r, from) {
+  const me = myPlayer(), out = [];
+  const one = (pct, what, key) => {
+    if (pct > 0) out.push(`you pay ${pct}% ${what} <span class="rq-amt">(${fmt(me[key] * pct / 100)})</span>`);
+    else if (pct < 0) out.push(`they pay you ${-pct}% ${what} (${fmt(from[key] * -pct / 100)})`);
+  };
+  one(r.gold, 'gold', 'gold'); one(r.troops, 'troops', 'troops');
+  return out.length ? out.join(', ') : 'no payments';
 }
 
 // incoming alliance / gold requests
@@ -809,11 +916,12 @@ function updateRequests() {
       el = document.createElement('div');
       el.className = 'req-card ' + r.kind;
       const gold = Math.floor(myPlayer().gold * GOLD_REQUEST_SHARE);
-      el.innerHTML = `<div class="rq-top"><span class="rq-ic">${r.kind === 'ally' ? '🤝' : r.kind === 'war' ? '⚔️' : '💰'}</span><span>${r.kind === 'ally'
+      el.innerHTML = `<div class="rq-top"><span class="rq-ic">${r.kind === 'ally' ? '🤝' : r.kind === 'war' ? '⚔️' : r.kind === 'peace' ? '🕊️' : '💰'}</span><span>${r.kind === 'ally'
         ? `<b style="color:${css(renderer.colors[r.from])}">${esc(from.name)}</b> proposes an alliance`
+        : r.kind === 'peace' ? `<b style="color:${css(renderer.colors[r.from])}">${esc(from.name)}</b> offers peace: ${peaceTermsFor(r, from)}`
         : r.kind === 'war' ? `Your ally <b style="color:${css(renderer.colors[r.from])}">${esc(from.name)}</b> calls you to war against <b style="color:${css(renderer.colors[r.target])}">${esc(g.players[r.target].name)}</b>`
         : `Your ally <b style="color:${css(renderer.colors[r.from])}">${esc(from.name)}</b> asks for 10% of your gold <span class="rq-amt">(${fmt(gold)})</span>`}</span></div>
-        <div class="rq-btns"><button class="yes">${r.kind === 'ally' ? 'Accept' : r.kind === 'war' ? 'Join the war' : 'Send gold'}</button><button class="no">Decline</button></div><div class="rq-bar"></div>`;
+        <div class="rq-btns"><button class="yes">${r.kind === 'ally' ? 'Accept' : r.kind === 'peace' ? 'Make peace' : r.kind === 'war' ? 'Join the war' : 'Send gold'}</button><button class="no">Decline</button></div><div class="rq-bar"></div>`;
       const answer = (accept) => {
         if (state.answered.has(r.id)) return;
         state.answered.add(r.id); // the request stays in the game until the server's turn arrives
@@ -841,7 +949,7 @@ function renderBoard(rank) {
   patch('lbBody', rows.map((p) => {
     const c = css(renderer.colors[p.id]);
     const ally = renderer.allies.has(p.id), war = g.atWarWith(state.me, p.id);
-    return `<tr data-id="${p.id}" data-key="${p.id}" class="${p.id === state.me ? 'me' : ally ? 'ally' : ''}"><td>${rank.indexOf(p) + 1}</td><td><span class="swatch" style="background:${c}"></span>${ally ? '🤝 ' : war ? '⚔️ ' : ''}${esc(p.name)}</td><td>${((p.tiles / g.landTotal) * 100).toFixed(1)}%</td><td>${fmt(p.troops)}</td><td>${fmt(p.gold)}</td></tr>`;
+    return `<tr data-id="${p.id}" data-key="${p.id}" class="${p.id === state.me ? 'me' : ally ? 'ally' : ''}"><td>${rank.indexOf(p) + 1}</td><td><span class="swatch" style="background:${c}"></span>${ally ? '🤝 ' : war ? '⚔️ ' : g.atPeace(state.me, p.id) ? '🕊️ ' : ''}${esc(p.name)}</td><td>${((p.tiles / g.landTotal) * 100).toFixed(1)}%</td><td>${fmt(p.troops)}</td><td>${fmt(p.gold)}</td></tr>`;
   }).join(''));
 }
 $('lbBody').addEventListener('click', (e) => {
@@ -863,13 +971,15 @@ function endScreen(won, eliminated) {
     <h2 class="result-title ${won ? 'win' : 'lose'}">${won ? 'VICTORY' : eliminated ? 'ELIMINATED' : 'DEFEAT'}</h2>
     <p class="result-sub">${won ? 'The world is yours, Commander.' : eliminated ? (killer ? `Your nation fell to ${esc(killer.name)}.` : 'Your nation has fallen.') : `${winner ? esc(winner.name) : 'Another nation'} won the war.`}</p>
     <div class="stats-grid">
-      <div><b>${fmt(Math.max(p.tiles, 0))}</b><span>Tiles held</span></div>
+      <div><b data-count="${Math.max(p.tiles, 0)}">0</b><span>Tiles held</span></div>
       <div><b>${Math.floor(g.tick / 600)}:${String(Math.floor(g.tick / 10) % 60).padStart(2, '0')}</b><span>Time</span></div>
     </div>
     <p class="result-flags ${won ? '' : 'muted'}" id="flagLine"></p>
     ${g.over ? '' : '<button class="mid-btn" id="specBtn">Keep watching</button>'}
     <button class="big-btn" id="menuBtn">Main menu</button>`;
   $('modal').classList.remove('hidden');
+  for (const b of card.querySelectorAll('[data-count]')) countUp(b, +b.dataset.count, 1100);
+  if (won) { confetti(innerWidth / 2, innerHeight * 0.3, 160, 1.4); setTimeout(() => confetti(innerWidth * 0.25, innerHeight * 0.5, 70), 350); setTimeout(() => confetti(innerWidth * 0.75, innerHeight * 0.5, 70), 600); }
   const fl = $('flagLine');
   if (won && acct.account && !state.winClaimed) {
     state.winClaimed = true;
@@ -929,14 +1039,14 @@ function updateTooltip() {
     let reach = 0;
     for (const s of me.s.silo) reach = Math.max(reach, g.siloRange(s));
     const allyTgt = tgt && g.allied(tgt.id, state.me);
-    const warIn = tgt ? g.warWait(tgt.id, state.me) : 0;
+    const warIn = tgt ? g.warWait(tgt.id, state.me) : 0, peaceTgt = tgt && g.atPeace(tgt.id, state.me);
     const betray = tgt && me.betray && me.betray.target === tgt.id && g.tick <= me.betray.until;
     const html = `<div class="title">☢ Launch ${UNITS_BUY[kind].name}</div>
       <div class="row2"><span>Cost</span><span class="${me.gold < cost ? 'warn' : ''}">${fmt(cost)} gold</span></div>
       <div class="row2"><span>Blast radius</span><span>${R} tiles (${tiles} enemy land)${kind === 'scatter' ? ' + 4 Atom Bombs around it' : ''}</span></div>
       <div class="row2"><span>Target</span><span>${tgt ? esc(tgt.name) : 'Unclaimed'}</span></div>
       <div class="row2"><span>Air defense</span><span class="${sams ? 'warn' : ''}">${sams ? sams + ' SAM' + (sams > 1 ? 's cover' : ' covers') + ' this target' : 'None'}</span></div>
-      <div class="hint">${allyTgt ? '<span class="warn">This is your ally — declare war first</span>' : warIn ? `<span class="warn">War with ${esc(tgt.name)} starts in ${Math.ceil(warIn / 10)}s</span>` : betray ? `<span class="warn">Betrayal! ${Math.round(BETRAYAL_LOSS * 100)}% of your troops will desert</span>` : lf.why === 'none' ? '<span class="warn">Build a Missile Launcher first</span>' : lf.why === 'range' ? '<span class="warn">Out of range — your launchers reach ' + reach + ' tiles</span>' : lf.why === 'reload' ? 'Launchers in range are reloading…' : `Click to launch · ${g.siloShotsLeft(lf.silo)} ready at the nearest launcher`}</div>`;
+      <div class="hint">${allyTgt ? '<span class="warn">This is your ally — declare war first</span>' : peaceTgt ? '<span class="warn">You are at peace — declare war first</span>' : warIn ? `<span class="warn">War with ${esc(tgt.name)} starts in ${Math.ceil(warIn / 10)}s</span>` : betray ? `<span class="warn">Betrayal! ${Math.round(BETRAYAL_LOSS * 100)}% of your troops will desert</span>` : lf.why === 'none' ? '<span class="warn">Build a Missile Launcher first</span>' : lf.why === 'range' ? '<span class="warn">Out of range — your launchers reach ' + reach + ' tiles</span>' : lf.why === 'reload' ? 'Launchers in range are reloading…' : `Click to launch · ${g.siloShotsLeft(lf.silo)} ready at the nearest launcher`}</div>`;
     const changed = html !== ni._html || ni.classList.contains('hidden');
     patch(ni, html);
     ni.classList.remove('hidden');
@@ -994,10 +1104,13 @@ function gainFx(id, amount) {
 }
 function toast(msg, bad = true) {
   const el = $('toast');
-  el.textContent = msg;
-  el.style.background = bad ? 'rgba(150,30,30,0.94)' : 'rgba(20,32,48,0.94)';
+  const ok = bad === 'ok';
+  if (ok) el.innerHTML = `<svg class="ok-check" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M7 12.5l3.2 3.2L17 9"/></svg><span>${esc(msg)}</span>`;
+  else el.textContent = msg;
+  el.style.background = ok ? 'rgba(18,70,44,0.95)' : bad ? 'rgba(150,30,30,0.94)' : 'rgba(20,32,48,0.94)';
+  el.classList.toggle('ok', ok);
   el.classList.add('show');
-  replay(el, bad ? 'shake' : 'nudge');
+  replay(el, ok ? 'nudge' : bad ? 'shake' : 'nudge');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
 }
@@ -1051,21 +1164,25 @@ function renderCtx() {
     const theyAsked = g.pendingRequest('ally', q.id, state.me);
     const betray = p.betray && p.betray.target === q.id && g.tick <= p.betray.until;
     const warIn = ally ? 0 : g.warWait(state.me, q.id);
-    const atWar = g.atWarWith(state.me, q.id), myWar = g.warOf(state.me, q.id);
-    const callable = ally ? [] : g.alliesOf(state.me).filter((id) => g.players[id].alive && !g.allied(id, q.id));
+    const atWar = g.atWarWith(state.me, q.id), atPeace = g.atPeace(state.me, q.id);
+    const callable = ally || atPeace ? [] : g.alliesOf(state.me).filter((id) => g.players[id].alive && !g.allied(id, q.id) && !g.atPeace(id, q.id));
+    const fighting = atWar ? g.alliesOf(state.me).filter((id) => g.atWarWith(id, q.id)) : [];
     const callWait = Math.max(0, WAR_CALL_COOLDOWN - (g.tick - p.calledAt));
     const al = ally ? g.alliances.get(g.pairKey(state.me, q.id)) : null;
     const goldWait = al ? Math.max(0, GOLD_REQUEST_COOLDOWN - (g.tick - (al.goldAt[state.me] ?? -1e9))) : 0;
     const goldPending = g.pendingRequest('gold', state.me, q.id);
     const send = Math.floor(p.troops * state.ratio);
     html = `<div class="cm-head"><div class="nation-badge" style="background:${css(renderer.colors[q.id])}">${esc((q.name[0] || '?').toUpperCase())}</div>
-      <div><div class="cm-title">${esc(q.name)} ${ally ? '<span class="tag ally">Ally</span>' : atWar ? '<span class="tag war">At war</span>' : ''}</div><div class="cm-sub">${q.human && !q.left ? 'Human player' : (DIFFICULTY[q.diff]?.name || '') + ' nation'} · ${q.s.city.length} cities</div></div></div>
+      <div><div class="cm-title">${esc(q.name)} ${ally ? '<span class="tag ally">Ally</span>' : atWar ? '<span class="tag war">At war</span>' : atPeace ? '<span class="tag peace">Peace</span>' : ''}</div><div class="cm-sub">${q.human && !q.left ? 'Human player' : (DIFFICULTY[q.diff]?.name || '') + ' nation'} · ${q.s.city.length} cities</div></div></div>
       <div class="cm-stats"><div><b>${fmt(q.troops)}</b><span>Troops</span></div><div><b>${((q.tiles / g.landTotal) * 100).toFixed(1)}%</b><span>Land</span></div><div><b>${fmt(q.gold)}</b><span>Gold</span></div></div>
       <div class="cm-actions">`;
     if (!ally) {
       if (warIn) html += `<button class="cm-btn primary" disabled><span class="cm-ic">⏳</span>War starts in ${Math.ceil(warIn / 10)}s</button>`;
+      else if (atPeace) html += armed('war') ? `<button class="cm-btn danger armed" data-act="war"><span class="cm-ic">⚠️</span>Click again: war in ${Math.round(WAR_DELAY / 10)}s</button>`
+        : `<button class="cm-btn danger" data-act="war"><span class="cm-ic">⚔️</span>Declare war</button>`;
       else html += `<button class="cm-btn primary" data-act="attack"><span class="cm-ic">⚔️</span>${betray ? 'Betray &amp; attack' : 'Attack'}<span class="cm-r">${fmt(send)}</span></button>`;
-      if (callable.length) html += `<button class="cm-btn war" data-act="callWar" ${callWait ? 'disabled' : ''}><span class="cm-ic">📣</span>${myWar ? 'Call allies again' : 'Call allies to war'}<span class="cm-r">${callWait ? Math.ceil(callWait / 10) + 's' : callable.length + (callable.length === 1 ? ' ally' : ' allies')}</span></button>`;
+      if (callable.length) html += `<button class="cm-btn war" data-act="callWar" ${callWait ? 'disabled' : ''}><span class="cm-ic">📣</span>${fighting.length ? 'Call allies again' : 'Call allies to war'}<span class="cm-r">${callWait ? Math.ceil(callWait / 10) + 's' : callable.length + (callable.length === 1 ? ' ally' : ' allies')}</span></button>`;
+      if (atWar && !warIn) html += `<button class="cm-btn peace" data-act="peace"><span class="cm-ic">🕊️</span>Make peace…</button>`;
       if (theyAsked) html += `<button class="cm-btn ally" data-act="acceptAlly"><span class="cm-ic">🤝</span>Accept their alliance</button>`;
       else html += `<button class="cm-btn ally" data-act="ally" ${asked ? 'disabled' : ''}><span class="cm-ic">🤝</span>${asked ? 'Alliance requested…' : 'Request alliance'}</button>`;
     } else {
@@ -1078,8 +1195,10 @@ function renderCtx() {
     html += `<button class="cm-btn" data-act="view"><span class="cm-ic">🎯</span>Center view</button></div>`;
     if (ally) html += `<div class="cm-note">Allies can't attack each other. <b>Declare war</b> to end the alliance openly: everyone is told, and fighting starts ${Math.round(WAR_DELAY / 10)}s later with no penalty. If you <b>break the alliance</b> and attack within 30s instead, <b>${Math.round(BETRAYAL_LOSS * 100)}% of your troops desert to ${esc(q.name)}</b>.</div>`;
     else if (warIn) html += `<div class="cm-note warn">War has been declared. Neither side can attack until the countdown ends.</div>`;
-    else if (myWar && myWar.members.length > 1) html += `<div class="cm-note">Fighting with you: <b>${myWar.members.filter((id) => id !== state.me).map((id) => esc(g.players[id].name)).join(', ')}</b></div>`;
-    else if (callable.length && !atWar) html += `<div class="cm-note">Calling your allies asks them to attack ${esc(q.name)} with you for ${Math.round(WAR_TICKS / 10)}s.</div>`;
+    else if (fighting.length) html += `<div class="cm-note">Fighting with you: <b>${fighting.map((id) => esc(g.players[id].name)).join(', ')}</b>. The war lasts until you make peace.</div>`;
+    else if (atWar) html += `<div class="cm-note">You are at war until one of you accepts a peace deal — or is wiped out and loses all its gold.</div>`;
+    else if (atPeace) html += `<div class="cm-note">You signed a peace deal ${Math.floor((g.tick - g.peace.get(g.pairKey(state.me, q.id)).since) / 600)} min ago. Declaring war warns them ${Math.round(WAR_DELAY / 10)}s ahead.</div>`;
+    else if (!ally && !betray) html += `<div class="cm-note">Attacking ${esc(q.name)} starts a war that lasts until a peace deal.</div>`;
     else if (betray) html += `<div class="cm-note warn">You broke your alliance ${Math.ceil((g.tick - (p.betray.until - 300)) / 10)}s ago. Attacking now hands ${Math.round(BETRAYAL_LOSS * 100)}% of your troops to them.</div>`;
   } else if (c.kind === 'struct') {
     const s = g.structs.get(c.tile);
@@ -1132,6 +1251,7 @@ $('ctxMenu').addEventListener('click', (e) => {
   else if (act === 'ally') { sendIntent({ t: 'ally', target: c.id }); toast(`Alliance request sent to ${g.players[c.id].name}`, false); setTimeout(renderCtx, 250); }
   else if (act === 'acceptAlly') { const r = g.pendingRequest('ally', c.id, state.me); if (r) sendIntent({ t: 'answer', req: r.id, accept: true }); closeCtx(); }
   else if (act === 'gold') { sendIntent({ t: 'gold', target: c.id }); toast(`Asked ${g.players[c.id].name} for gold`, false); setTimeout(renderCtx, 250); }
+  else if (act === 'peace') openPeace(c.id);
   else if (act === 'callWar') { sendIntent({ t: 'callWar', target: c.id }); toast(`You called your allies to war against ${g.players[c.id].name}`, false); setTimeout(renderCtx, 250); }
   else if (act === 'war') {
     if (armed('war')) { sendIntent({ t: 'war', target: c.id }); closeCtx(); }
@@ -1155,6 +1275,7 @@ function doAttack(t) {
   const g = state.game, p = myPlayer();
   const o = g.owner[t];
   if (o && g.allied(state.me, o)) return toast(`${g.players[o].name} is your ally — declare war first`);
+  if (o && g.atPeace(state.me, o)) return toast(`You're at peace with ${g.players[o].name} — declare war first`);
   if (o && g.warWait(state.me, o)) return toast(`War with ${g.players[o].name} starts in ${Math.ceil(g.warWait(state.me, o) / 10)}s`);
   if (p.troops * state.ratio < 1) return toast('Not enough troops');
   if (!g.bordersPlayer(p, o) && p.boats >= 3) return toast('Maximum 3 boats at sea');
@@ -1326,6 +1447,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && state.net && state.mode !== 'menu') { e.preventDefault(); chatInput.focus(); return; }
   if (state.mode !== 'game') return;
   const k = e.key.toLowerCase();
+  if (state.peaceUI && k === 'escape') { e.preventDefault(); closePeace(); return; }
   if (state.paused) {
     if (k === 'p' || (k === 'escape' && $('help').classList.contains('hidden'))) { e.preventDefault(); setPaused(false); }
     else if (k === 'escape') $('help').classList.add('hidden');
@@ -1434,3 +1556,130 @@ acct.onChange = () => renderBar();
 
 // debugging handle
 window.__tc = { state, renderer };
+
+
+// ------------------------------------------------------------------ homepage
+// A bot-only match plays behind the homepage and lobby, fast-forwarded at first so
+// the map is already full of nations when the page appears.
+let attract = null, attractAcc = 0, attractWarm = 0, tickerAt = 0, tickerSeen = 0;
+function startAttract() {
+  if (!state.map) return;
+  attract = new Game(state.map, { seed: (Math.random() * 4294967295) >>> 0, humans: [], nations: 70, difficulty: 'hard', duration: 30, spawnSeconds: 1 });
+  attractWarm = 450; attractAcc = 0; tickerSeen = 0;
+  renderer.setGame(attract, 0);
+  renderer.allies = new Set();
+  renderer.setWarSet([]);
+}
+function stepAttract(dt) {
+  if (!attract || renderer.game !== attract) startAttract();
+  if (!attract) return;
+  const g = attract;
+  if (attractWarm > 0) {
+    const n = Math.min(18, attractWarm);
+    for (let i = 0; i < n; i++) g.step();
+    attractWarm -= n;
+    renderer.tickSpan = TICK_MS; renderer.alpha = 1;
+  } else {
+    attractAcc += dt * 1.5;
+    let k = 0;
+    while (attractAcc >= TICK_MS && k < 4) { g.step(); attractAcc -= TICK_MS; k++; }
+    renderer.tickSpan = TICK_MS / 1.5;
+    renderer.alpha = attractAcc / TICK_MS;
+  }
+  if (g.over || g.tick > g.maxTicks - 20) { attract = null; return; }
+  // headline ticker: the latest war, peace or fall in the background match
+  const now = performance.now();
+  if (now - tickerAt > 2600 && state.mode === 'menu') {
+    tickerAt = now;
+    const ev = g.events;
+    for (let i = ev.length - 1; i >= Math.max(0, ev.length - 30); i--) {
+      const e = ev[i];
+      if (e.tick <= tickerSeen || !/^(war|peace|elim|nuke|loot|ally)$/.test(e.kind)) continue;
+      tickerSeen = e.tick;
+      const icon = { war: '⚔️', peace: '🕊️', elim: '💀', nuke: '☢️', loot: '💰', ally: '🤝' }[e.kind];
+      const t = $('homeTicker');
+      t.innerHTML = `<span class="tk-ic">${icon}</span><span class="tk-txt">${esc(e.text).split(' ').map((w, j) => `<i style="animation-delay:${j * 45}ms">${w}&nbsp;</i>`).join('')}</span>`;
+      replay(t, 'tk-in');
+      break;
+    }
+  }
+}
+
+// logo: letters drop in one by one, then WAR keeps a slow shimmer
+for (const el of document.querySelectorAll('#menu .lg-terra')) el.innerHTML = [...el.textContent].map((c, i) => `<i style="--i:${i}">${c}</i>`).join('');
+// numbers count up when the homepage appears
+function countUp(el, to, ms = 900, f = (v) => fmt(v)) {
+  const t0 = performance.now();
+  const tick = (now) => {
+    const k = Math.min(1, (now - t0) / ms), e = 1 - Math.pow(1 - k, 3);
+    el.textContent = to < 1000 ? String(Math.round(to * e)) : f(to * e);
+    if (k < 1) requestAnimationFrame(tick); else replay(el, 'num-pop');
+  };
+  requestAnimationFrame(tick);
+}
+for (const b of document.querySelectorAll('.home-stats [data-count]')) setTimeout(() => countUp(b, +b.dataset.count, 1000), 500);
+// feature cards tilt toward the pointer, with a moving glare
+for (const card of document.querySelectorAll('.feat')) {
+  card.addEventListener('pointermove', (e) => {
+    if (e.pointerType !== 'mouse') return;
+    const r = card.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+    card.style.setProperty('--rx', ((0.5 - y) * 14).toFixed(2) + 'deg');
+    card.style.setProperty('--ry', ((x - 0.5) * 16).toFixed(2) + 'deg');
+    card.style.setProperty('--gx', (x * 100).toFixed(1) + '%');
+    card.style.setProperty('--gy', (y * 100).toFixed(1) + '%');
+    card.classList.add('tilting');
+  });
+  card.addEventListener('pointerleave', () => { card.classList.remove('tilting'); card.style.setProperty('--rx', '0deg'); card.style.setProperty('--ry', '0deg'); });
+}
+$('homeHelp').onclick = () => $('help').classList.remove('hidden');
+// name field: a clear button that dissolves the text away
+const nameClear = $('nameClear');
+const syncClear = () => nameClear.classList.toggle('on', !!nameInput.value);
+nameInput.addEventListener('input', syncClear);
+syncClear();
+nameClear.onclick = () => {
+  const wrap = nameInput.parentElement;
+  if (wrap.classList.contains('dissolving') || !nameInput.value) return;
+  const ghost = document.createElement('span');
+  ghost.className = 'dissolve';
+  ghost.innerHTML = [...nameInput.value].map((c, i) => `<i style="--i:${i}">${c === ' ' ? '&nbsp;' : esc(c)}</i>`).join('');
+  wrap.appendChild(ghost);
+  wrap.classList.add('dissolving');
+  nameInput.value = '';
+  syncClear();
+  setTimeout(() => { ghost.remove(); wrap.classList.remove('dissolving'); nameInput.focus(); localStorage.removeItem('tc_name'); }, 650);
+};
+
+// ------------------------------------------------------------------ celebrations
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+function confetti(x, y, n = 80, spread = 1) {
+  if (reduceMotion.matches) return;
+  const colors = ['#ffcf6b', '#ff6a55', '#7dff9e', '#8fd0ff', '#ffffff', '#c58bff', '#ffa630'];
+  for (let i = 0; i < n; i++) {
+    const d = document.createElement('i');
+    d.className = 'confetti' + (i % 3 === 0 ? ' round' : '');
+    d.style.background = colors[i % colors.length];
+    d.style.left = x + 'px'; d.style.top = y + 'px';
+    const ang = Math.random() * Math.PI * 2, v = (90 + Math.random() * 260) * spread;
+    const dx = Math.cos(ang) * v, dy = Math.sin(ang) * v * 0.7 - 160 * spread;
+    document.body.appendChild(d);
+    const a = d.animate([
+      { transform: 'translate(-50%,-50%) rotate(0deg) scale(0.6)', opacity: 1 },
+      { transform: `translate(calc(${dx}px - 50%), calc(${dy}px - 50%)) rotate(${Math.random() * 540}deg) scale(1)`, opacity: 1, offset: 0.4 },
+      { transform: `translate(calc(${dx * 1.25}px - 50%), calc(${dy + 380 + Math.random() * 200}px - 50%)) rotate(${Math.random() * 1440}deg) scale(0.9)`, opacity: 0 },
+    ], { duration: 1500 + Math.random() * 900, easing: 'cubic-bezier(.12,.65,.35,1)' });
+    a.onfinish = () => d.remove();
+  }
+}
+function statPos(id) { const r = $(id).getBoundingClientRect(); return [r.left + r.width / 2, r.top]; }
+function celebrate(e) {
+  const g = state.game, other = e.pids.find((id) => id && id !== state.me), name = other ? g.players[other]?.name : '';
+  if (e.kind === 'ally') toast(`Alliance formed with ${name}`, 'ok');
+  else if (e.kind === 'peace') {
+    toast(`Peace signed with ${name}`, 'ok');
+    if (/paid/.test(e.text) && new RegExp(`${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} paid`).test(e.text)) { const [x, y] = statPos('goldTxt'); confetti(x, y, 45, 0.7); }
+  } else if (e.kind === 'loot' && e.pids[0] === state.me) {
+    toast(`You wiped out ${name} and seized all their gold!`, 'ok');
+    const [x, y] = statPos('goldTxt'); confetti(x, y, 90, 1);
+  } else if (e.kind === 'warJoin' && e.pids[1] === state.me && e.pids[0] !== state.me) toast(`${g.players[e.pids[0]].name} joined your war`, 'ok');
+}

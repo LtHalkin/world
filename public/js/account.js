@@ -215,13 +215,16 @@ function squareImage(file, px) {
 }
 
 async function renderBoard(card) {
-  card.innerHTML = `<button class="acct-x" data-acct="close" aria-label="Close">✕</button><h2>Leaderboard</h2><p class="acct-sub">Loading…</p>`;
+  // skeleton rows while the board loads, then the real rows fade in one after another
+  const skel = Array.from({ length: 8 }, (_, i) => `<tr class="skel"><td><i style="width:14px"></i></td><td><i style="width:${50 + ((i * 37) % 45)}%"></i></td><td><i style="width:22px"></i></td><td><i style="width:22px"></i></td><td><i style="width:40px"></i></td></tr>`).join('');
+  card.innerHTML = `<button class="acct-x" data-acct="close" aria-label="Close">✕</button><h2>Leaderboard</h2><p class="acct-sub">Loading the top commanders…</p>
+    <div class="board-wrap"><table class="board"><thead><tr><th>#</th><th>Commander</th><th>Wins</th><th>Games</th><th>Flags</th></tr></thead><tbody>${skel}</tbody></table></div>`;
   let d;
   try { d = await fetch('/api/leaderboard').then((r) => r.json()); } catch { d = { error: 'The server could not be reached' }; }
   if (view !== 'board') return;
   if (d.error) { card.querySelector('.acct-sub').textContent = d.error; return; }
   const me = acct.account?.name;
-  const rows = d.players.map((p, i) => `<tr class="${p.name === me ? 'me' : ''}"><td>${i + 1}</td><td><span class="swatch" style="background:${rgb((COLORS[p.color] || COLORS.red).rgb)}"></span>${esc(p.name)}</td><td>${p.wins}</td><td>${p.games}</td><td>${fmtFlags(p.flags)}</td></tr>`).join('');
+  const rows = d.players.map((p, i) => `<tr class="reveal ${p.name === me ? 'me' : ''}" style="animation-delay:${Math.min(i, 20) * 35}ms"><td>${i + 1}</td><td><span class="swatch" style="background:${rgb((COLORS[p.color] || COLORS.red).rgb)}"></span>${esc(p.name)}</td><td>${p.wins}</td><td>${p.games}</td><td>${fmtFlags(p.flags)}</td></tr>`).join('');
   card.innerHTML = `<button class="acct-x" data-acct="close" aria-label="Close">✕</button>
     <h2>Leaderboard</h2>
     <p class="acct-sub">The top commanders by wins. ${acct.account ? '' : '<button class="link-btn" data-acct="signup">Create an account</button> to get on it.'}</p>

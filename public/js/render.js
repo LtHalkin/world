@@ -209,6 +209,7 @@ export class Renderer {
     this.colors = assignColors(game, me);
     this.colorSpawn = game.players.map((p) => (p ? p.spawnTile : -1));
     this.fill = []; this.band = []; this.border = []; this.badgeFill = [];
+    this.warSet = new Set(); this.warGlowAt = 0;
     this.clearSprites();
     for (let i = 0; i < this.colors.length; i++) this.packColor(i);
     if (!this.terrCanvas || this.terrCanvas.width !== HW) {
@@ -328,9 +329,10 @@ export class Renderer {
   packColor(i) {
     const c = this.colors[i] || [0, 0, 0], me = i === this.me;
     const mix = (t, k) => c.map((v, j) => Math.round(v + (t[j] - v) * k));
+    const war = this.warSet && this.warSet.has(i);
     this.fill[i] = this.pack(c, me ? 200 : 188);
-    this.band[i] = this.pack(mix([255, 255, 255], 0.18), me ? 232 : 224);
-    this.border[i] = this.pack(me ? [255, 236, 200] : mix([18, 20, 34], 0.42), 255);
+    this.band[i] = war ? this.pack(mix([255, 70, 55], 0.6), 240) : this.pack(mix([255, 255, 255], 0.18), me ? 232 : 224);
+    this.border[i] = war ? this.pack([255, 150, 135], 255) : this.pack(me ? [255, 236, 200] : mix([18, 20, 34], 0.42), 255);
     this.badgeFill[i] = css(shade(c, 0.55));
   }
 
@@ -487,6 +489,49 @@ export class Renderer {
       }
       this.dirtyChunks.length = 0;
     }
+  }
+
+  // Nations at war with us: bright red outlines (in the palette) plus a soft,
+  // pulsing halo along their edges, rebuilt from their border tiles twice a second.
+  setWarSet(ids) {
+    const next = new Set(ids), prev = this.warSet || new Set();
+    if (next.size === prev.size && [...next].every((i) => prev.has(i))) return;
+    this.warSet = next;
+    const changed = [...next].filter((i) => !prev.has(i)).concat([...prev].filter((i) => !next.has(i)));
+    for (const i of changed) this.packColor(i);
+    const O = this.shown, ch = new Set(changed);
+    for (let t = 0; t < O.length; t++) if (ch.has(O[t])) this.recolor.push(t);
+    this.warGlowAt = 0;
+  }
+  drawWarGlow(ctx, ox, oy, z, now) {
+    const g = this.game;
+    if (now - this.warGlowAt > 500) {
+      this.warGlowAt = now;
+      if (!this.glowRaw) {
+        this.glowRaw = document.createElement('canvas'); this.glowRaw.width = g.w; this.glowRaw.height = g.h;
+        this.glowRawCtx = this.glowRaw.getContext('2d');
+        this.glowImg = this.glowRawCtx.createImageData(g.w, g.h);
+        this.glowBuf = new Uint32Array(this.glowImg.data.buffer);
+        this.glowCanvas = document.createElement('canvas'); this.glowCanvas.width = g.w; this.glowCanvas.height = g.h;
+        this.glowCtx = this.glowCanvas.getContext('2d');
+      }
+      const B = this.glowBuf, col = this.pack([255, 60, 40], 255);
+      B.fill(0);
+      for (const id of this.warSet) { const p = g.players[id]; if (p && p.alive) for (const t of p.border) B[t] = col; }
+      this.glowRawCtx.putImageData(this.glowImg, 0, 0);
+      const gc = this.glowCtx;
+      gc.clearRect(0, 0, g.w, g.h);
+      gc.filter = 'blur(1.6px)';
+      gc.drawImage(this.glowRaw, 0, 0);
+      gc.drawImage(this.glowRaw, 0, 0);
+      gc.filter = 'none';
+    }
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.5 + 0.3 * Math.sin(now / 380);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(this.glowCanvas, ox, oy, g.w * z, g.h * z);
+    ctx.restore();
   }
 
   // The terrain never changes, so it is composed into a screen-sized layer only when
@@ -669,6 +714,7 @@ export class Renderer {
     this.syncTerritory(now);
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(this.terrCanvas, ox, oy, g.w * z, g.h * z);
+    if (this.warSet.size) this.drawWarGlow(ctx, ox, oy, z, now);
     ctx.imageSmoothingEnabled = true;
 
     for (const f of g.fx) this.fx.push({ ...f, t0: now });

@@ -83,8 +83,25 @@ export function botAnswerCall(g, bot, from, target) {
   let chance = CALL_ACCEPT[bot.diff] ?? 0.7;
   if (g.bordersPlayer(bot, target.id)) chance += 0.15;
   if (target.troops > bot.troops + from.troops) chance -= 0.35;   // a losing fight
-  if (g.coalitions.some((c) => c.members.includes(bot.id) && c.leader !== from.id)) chance -= 0.3; // busy elsewhere
+  if (g.enemiesOf(bot.id).length >= 3) chance -= 0.25; // busy elsewhere
   return g.rng.next() < chance;
+}
+
+// How likely a bot is to accept peace terms (positive % = the bot pays).
+// Losing bots pay to stop the war; winning bots want paying; long wars wear everyone down.
+export function peaceChance(g, bot, from, gold, troops) {
+  const r = bot.troops / Math.max(1, from.troops);
+  const pay = Math.max(0, gold, troops), get = Math.max(0, -gold, -troops);
+  let c;
+  if (r < 0.6) c = pay <= 25 ? 0.85 : pay <= 50 ? 0.5 : 0.1;
+  else if (r < 1.5) c = pay === 0 ? (get > 0 ? 0.9 : 0.5) : pay <= 10 ? 0.3 : 0.05;
+  else c = get >= 25 ? 0.85 : get >= 10 ? 0.6 : pay === 0 ? 0.15 : 0.02;
+  const w = g.warEntry(bot.id, from.id);
+  if (w) c += Math.min(0.3, (g.tick - w.since) / 10000);
+  return Math.max(0, Math.min(0.97, c));
+}
+export function botAnswerPeace(g, bot, from, gold, troops) {
+  return g.rng.next() < peaceChance(g, bot, from, gold, troops);
 }
 
 export function botAnswerGold(g, bot, from) {
@@ -114,6 +131,28 @@ function diplomacy(g, p, enemies) {
       }
     }
   }
+  // nations at peace: a much stronger one may tear the treaty up after a while
+  if (p.diff !== 'easy' && g.rng.next() < 0.004) {
+    for (const [k, pc] of g.peace) {
+      const id = Math.floor(k / 65536) === p.id ? k % 65536 : k % 65536 === p.id ? Math.floor(k / 65536) : 0;
+      if (!id) continue;
+      const q = g.players[id];
+      if (g.tick - pc.since > 2400 && q.troops < p.troops * 0.5 && g.bordersPlayer(p, id)) { g.declareWar(p, id); break; }
+    }
+  }
+  // wars: sue for peace when losing, demand tribute when winning, settle old wars
+  if (g.rng.next() < 0.02) {
+    for (const id of g.enemiesOf(p.id)) {
+      const q = g.players[id], w = g.warEntry(p.id, id);
+      if (!w || g.tick - w.since < 600 || g.tick - (w.peaceAt[p.id] ?? -1e9) < 1200) continue;
+      const r = p.troops / Math.max(1, q.troops);
+      if (r < 0.5) g.proposePeace(p, id, g.rng.next() < 0.5 ? -10 : -25, r < 0.25 && g.rng.next() < 0.5 ? -10 : 0);
+      else if (r > 2.5 && g.rng.next() < 0.5) g.proposePeace(p, id, 25, g.rng.next() < 0.3 ? 10 : 0);
+      else if (g.tick - w.since > 3000 && g.rng.next() < 0.3) g.proposePeace(p, id, 0, 0);
+      else continue;
+      break;
+    }
+  }
   // occasionally ask allies for gold
   if (g.rng.next() < 0.01) {
     const allies = g.alliesOf(p.id);
@@ -121,7 +160,7 @@ function diplomacy(g, p, enemies) {
   }
   // answer pending requests from players (bots answer straight away, but a human
   // who left the game is now a bot and may still have requests waiting)
-  for (const r of g.requests) if (r.to === p.id) { g.answerRequest(p, r.id, r.kind === 'ally' ? botAnswerAlliance(g, p, g.players[r.from]) : r.kind === 'war' ? botAnswerCall(g, p, g.players[r.from], g.players[r.target]) : botAnswerGold(g, p, g.players[r.from]), (DIFFICULTY[p.diff] || DIFFICULTY.medium).ratio); break; }
+  for (const r of g.requests) if (r.to === p.id) { g.answerRequest(p, r.id, r.kind === 'ally' ? botAnswerAlliance(g, p, g.players[r.from]) : r.kind === 'peace' ? botAnswerPeace(g, p, g.players[r.from], r.gold, r.troops) : r.kind === 'war' ? botAnswerCall(g, p, g.players[r.from], g.players[r.target]) : botAnswerGold(g, p, g.players[r.from]), (DIFFICULTY[p.diff] || DIFFICULTY.medium).ratio); break; }
 }
 
 function tryNuke(g, p, D, enemyIds) {
@@ -164,7 +203,7 @@ export function botThink(g, p) {
       const o = O[j];
       if (o === p.id) continue;
       if (o === 0) freeTile = j;
-      else if (!g.allied(p.id, o) && !g.warWait(p.id, o)) enemies.set(o, j);
+      else if (g.canFight(p.id, o)) enemies.set(o, j);
     }
   }
 
@@ -182,7 +221,7 @@ export function botThink(g, p) {
   if (p.troops < max * D.ready) return;
 
   // fight the war we joined for an ally
-  const war = g.coalitions.find((c) => c.leader !== p.id && c.members.includes(p.id) && g.tick >= c.start);
+  const war = p.focus && g.tick < p.focus.until && g.atWarWith(p.id, p.focus.target) && g.canFight(p.id, p.focus.target) ? p.focus : null;
   if (war && g.players[war.target].alive && rng.next() < 0.7) {
     if (enemies.has(war.target)) { g.launchAttack(p, enemies.get(war.target), D.ratio); return; }
     if (D.boats && p.boats < 2 && rng.next() < 0.3) { g.assault(p, war.target, D.ratio); return; }
@@ -219,7 +258,7 @@ export function botThink(g, p) {
       const t = rng.int(g.n);
       if (!T[t] || O[t] === p.id) continue;
       const o = O[t];
-      if (o && (g.allied(p.id, o) || g.warWait(p.id, o) || g.players[o].troops > p.troops * D.ratio * 0.8)) continue;
+      if (o && (!g.canFight(p.id, o) || g.players[o].troops > p.troops * D.ratio * 0.8)) continue;
       const dx = (t % w) - p.sumX / p.tiles, dy = ((t / w) | 0) - p.sumY / p.tiles;
       if (dx * dx + dy * dy > 220 * 220) continue;
       if (g.launchBoat(p, t, Math.floor(p.troops * D.ratio))) return;

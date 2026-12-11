@@ -20,14 +20,29 @@
   <section id="menu" class="screen">
     <div class="home">
       <header class="home-brand">
-        <h1 class="logo home-logo">TERRA<span>WAR</span></h1>
+        <h1 class="logo home-logo" aria-label="TerraWar"><span class="lg-terra" aria-hidden="true">TERRA</span><span class="lg-war" aria-hidden="true">WAR</span></h1>
         <p class="home-tagline">Build cities, connect them by rail and decide who to trust.</p>
+        <div class="home-stats" aria-hidden="true">
+          <div><b data-count="140">0</b><span>nations</span></div>
+          <div><b data-count="9">0</b><span>buildings &amp; weapons</span></div>
+          <div><b class="live"><i></i>LIVE</b><span>battle behind this menu</span></div>
+        </div>
+        <div class="home-features">
+          <div class="feat"><span class="feat-ic">⚔️</span><b>War &amp; peace</b><span>Wars last until a peace deal, or until one side is wiped out and loses all its gold.</span></div>
+          <div class="feat"><span class="feat-ic">🤝</span><b>Alliances</b><span>Call allies to war, share gold, or turn on them.</span></div>
+          <div class="feat"><span class="feat-ic">☢️</span><b>Superweapons</b><span>Atom, Hydrogen and Antimatter bombs.</span></div>
+          <div class="feat"><span class="feat-ic">🚂</span><b>Economy</b><span>Cities, ports, factories and railways.</span></div>
+        </div>
+        <div class="home-foot">
+          <button class="learn-more" id="homeHelp" type="button">How to play <span class="lm-arrow" aria-hidden="true">→</span></button>
+          <div class="home-ticker" id="homeTicker" aria-hidden="true"></div>
+        </div>
       </header>
       <div class="home-panel">
         <div class="acct-bar" id="acctBar"></div>
         <label class="home-field" id="nameField">
           <span class="home-label">Commander name</span>
-          <input id="nameInput" maxlength="20" placeholder="Your name" autocomplete="nickname" autocapitalize="words" autocorrect="off" spellcheck="false" enterkeyhint="done">
+<span class="input-wrap"><input id="nameInput" maxlength="20" placeholder="Your name" autocomplete="nickname" autocapitalize="words" autocorrect="off" spellcheck="false" enterkeyhint="done"><button type="button" class="input-clear" id="nameClear" aria-label="Clear name" tabindex="-1">✕</button></span>
         </label>
         <div class="tabs home-tabs" role="tablist" aria-label="Game mode">
           <button class="tab active" data-tab="single" role="tab" aria-selected="true" aria-controls="tab-single">Singleplayer</button>
@@ -53,7 +68,7 @@
                 <button data-v="10">10m</button><button data-v="20">20m</button><button data-v="30" class="on">30m</button><button data-v="45">45m</button>
               </div>
             </div>
-            <button class="big-btn home-launch" id="playSingle">Deploy</button>
+            <button class="big-btn home-launch" id="playSingle"><span class="swap"><span class="swap-a">Deploy</span><span class="swap-b"><i class="spin-dot"></i>Deploying…</span></span></button>
           </div>
           <div class="tab-body hidden" id="tab-multi" role="tabpanel">
             <button class="big-btn home-launch" id="quickPlay">Quick Match <small>Public · starts once 2+ players join</small></button>
@@ -153,6 +168,7 @@
     </div>
 
     <div id="warBanner" class="hidden" aria-live="polite"></div>
+    <div id="peaceModal" class="hidden" role="dialog" aria-modal="true" aria-label="Peace deal"></div>
     <div id="centerMsg"><div class="big"></div><div class="small"></div></div>
     <div id="tooltip" class="hidden"></div>
     <div id="nukeInfo" class="hidden"></div>
@@ -219,7 +235,7 @@
         <div><h3>Economy</h3><p><b>Troops</b> regrow up to your maximum; <b>Cities</b> raise it. <b>Gold</b> comes from land, <b>Factories</b> and <b>Ports</b>. Ports send trade ships to other ports on the same sea: another nation's (you both earn, more with an ally) or one of your own. With the Reinforcements unlock, pay 1M for <b>+20% troops</b> every 30s.</p></div>
         <div><h3>Build & upgrade</h3><p>Pick a building in the bottom bar and click your land. Click one of your buildings to <b>upgrade</b> it (up to level 10) — an upgrade costs the same as building another one.</p></div>
         <div><h3>Railways</h3><p>A <b>Factory</b> lays track to your cities, ports and other factories nearby on the same land. Factories chain together, so one network can cross a continent. Trains pay <b>20K gold</b> per trip, <b>+10K</b> for every factory upgrade. Enemies who cut a line stop the train.</p></div>
-        <div><h3>Diplomacy</h3><p><b>Right-click</b> (or long-press) a nation to request an <b>alliance</b>. Allies can't attack each other and may ask for <b>10% of each other's gold</b>. <b>Call your allies to war</b> against a nation and they attack it with you. To turn on an ally, <b>Declare war</b>: everyone is told, and fighting starts 10s later with no penalty. Break an alliance silently and attack within 30s and <b>half your army deserts</b> to them.</p></div>
+        <div><h3>Diplomacy</h3><p><b>Right-click</b> (or long-press) a nation to request an <b>alliance</b>. Allies can't attack each other and may ask for <b>10% of each other's gold</b>. Attacking a nation starts a <b>war</b> that lasts until a <b>peace deal</b>: offer one from its menu or the war banner, with either side paying a share of its gold or troops. Wipe a nation out and you seize <b>all its gold</b>. <b>Call your allies to war</b> to fight together. To turn on an ally or break a peace, <b>Declare war</b>: fighting starts 10s later. Break an alliance silently and attack within 30s and <b>half your army deserts</b>.</p></div>
         <div><h3>War machines</h3><p><b>Defense Towers</b> make nearby land much harder to take. <b>Air Defense</b> shoots down missiles aimed at land near it — each level adds range and one more interception every 15s. <b>Missile Launchers</b> fire Atom and Hydrogen bombs at targets within range — each level adds range and one more launch every 15s. <b>Battleships</b> sink enemy boats — click one, then click water to move it.</p></div>
         <div><h3>Victory</h3><p>Control <b>80%</b> of the world's land, or hold the most when time runs out. Logged-in players earn <b>10K flags</b> per win.</p></div>
         <div><h3>Flags &amp; the shop</h3><p>Spend flags on <b>Reinforcements</b>, the <b>Scattershot</b> (a Hydrogen Bomb with four Atom Bombs around it), the <b>Antimatter Bomb</b> (wipes the two biggest nations off the map, once per game), nation colours and a custom image. Unlocks are permanent, but weapons cost gold each time you use them.</p></div>
