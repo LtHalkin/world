@@ -82,6 +82,8 @@ export const GOLD_REQUEST_SHARE = 0.1;    // allies can ask for 10% of each othe
 export const GOLD_REQUEST_COOLDOWN = 600; // once per 60s per ally
 export const BETRAYAL_TICKS = 300;        // attacking within 30s of breaking an alliance...
 export const BETRAYAL_LOSS = 0.5;         // ...hands 50% of your troops to the victim
+export const WAR_TICKS = 900;             // a war (with allies called in) lasts 90s, renewable
+export const WAR_CALL_COOLDOWN = 300;     // calling allies to war again: 30s
 export const WAR_DELAY = 100;             // declaring war on an ally: fighting starts 10s later, no betrayal
 
 // Railways: a factory links every city, port and factory of yours within RAIL_RADIUS

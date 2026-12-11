@@ -76,6 +76,17 @@ export function botAnswerAlliance(g, bot, from) {
   return g.rng.next() < chance;
 }
 
+const CALL_ACCEPT = { easy: 0.8, medium: 0.7, hard: 0.6, insane: 0.5 };
+// an ally asks us to fight a nation with them
+export function botAnswerCall(g, bot, from, target) {
+  if (g.allied(bot.id, target.id)) return false;
+  let chance = CALL_ACCEPT[bot.diff] ?? 0.7;
+  if (g.bordersPlayer(bot, target.id)) chance += 0.15;
+  if (target.troops > bot.troops + from.troops) chance -= 0.35;   // a losing fight
+  if (g.coalitions.some((c) => c.members.includes(bot.id) && c.leader !== from.id)) chance -= 0.3; // busy elsewhere
+  return g.rng.next() < chance;
+}
+
 export function botAnswerGold(g, bot, from) {
   return bot.gold >= 1000 && g.rng.next() < (bot.diff === 'insane' ? 0.5 : 0.85);
 }
@@ -110,7 +121,7 @@ function diplomacy(g, p, enemies) {
   }
   // answer pending requests from players (bots answer straight away, but a human
   // who left the game is now a bot and may still have requests waiting)
-  for (const r of g.requests) if (r.to === p.id) { g.answerRequest(p, r.id, r.kind === 'ally' ? botAnswerAlliance(g, p, g.players[r.from]) : botAnswerGold(g, p, g.players[r.from])); break; }
+  for (const r of g.requests) if (r.to === p.id) { g.answerRequest(p, r.id, r.kind === 'ally' ? botAnswerAlliance(g, p, g.players[r.from]) : r.kind === 'war' ? botAnswerCall(g, p, g.players[r.from], g.players[r.target]) : botAnswerGold(g, p, g.players[r.from]), (DIFFICULTY[p.diff] || DIFFICULTY.medium).ratio); break; }
 }
 
 function tryNuke(g, p, D, enemyIds) {
@@ -170,6 +181,12 @@ export function botThink(g, p) {
   if (D.nukes.length && p.gold > 2500000 && p.troops < max * 0.5 && rng.next() < 0.5) g.reinforce(p);
   if (p.troops < max * D.ready) return;
 
+  // fight the war we joined for an ally
+  const war = g.coalitions.find((c) => c.leader !== p.id && c.members.includes(p.id) && g.tick >= c.start);
+  if (war && g.players[war.target].alive && rng.next() < 0.7) {
+    if (enemies.has(war.target)) { g.launchAttack(p, enemies.get(war.target), D.ratio); return; }
+    if (D.boats && p.boats < 2 && rng.next() < 0.3) { g.assault(p, war.target, D.ratio); return; }
+  }
   // expand into free land first
   if (freeTile >= 0 && (rng.next() < 0.85 || !enemies.size)) {
     g.launchAttack(p, freeTile, D.ratio);
@@ -191,6 +208,8 @@ export function botThink(g, p) {
     const restless = p.troops >= max * 0.93 && rng.next() < 0.5; // use it or lose it
     if (q && (p.troops > q.troops * D.advantage || restless)) {
       g.launchAttack(p, enemies.get(target), D.ratio);
+      // now and then bring our allies into the fight
+      if (q.tiles > 300 && g.tick - p.calledAt > 1500 && rng.next() < 0.05 && g.alliesOf(p.id).length) g.callAllies(p, target);
       return;
     }
   }

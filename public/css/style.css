@@ -145,6 +145,25 @@ kbd { background: rgba(255,255,255,0.1); border-radius: 5px; padding: 1px 6px; f
 .tt-head small { font-weight: 600; color: var(--muted); font-size: 11px; }
 .tag { font-size: 10px; font-weight: 800; letter-spacing: 0.8px; padding: 2px 6px; border-radius: 6px; text-transform: uppercase; }
 .tag.ally { background: rgba(74,163,255,0.2); color: #8fd0ff; }
+.tag.war { background: rgba(255,77,77,0.22); color: #ff9c8a; }
+.cm-btn.war { background: rgba(255,77,77,0.16); color: #ffb3a6; }
+.req-card.war { border-color: rgba(255,90,70,0.6); }
+.req-card.war .yes { background: #ff5a46; color: #fff; }
+#warBanner { position: absolute; top: 88px; left: 50%; transform: translateX(-50%); width: min(380px, 38vw); display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+#warBanner .wb { border-radius: 12px; padding: 7px 12px 8px; background: linear-gradient(180deg, rgba(120,16,16,0.88), rgba(70,10,12,0.88)); border: 1px solid rgba(255,90,70,0.6); box-shadow: 0 0 18px rgba(255,50,40,0.35), 0 8px 24px rgba(0,0,0,0.35); animation: warPulse 1.6s ease-in-out infinite; }
+#warBanner .wb.wait { animation: none; opacity: 0.9; }
+#warBanner .wb-top { display: flex; align-items: center; gap: 8px; font-family: var(--display); letter-spacing: 1.5px; font-size: 15px; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#warBanner .wb-top b { color: #ffd27a; font-weight: 400; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#warBanner .wb-t { flex-shrink: 0; margin-left: auto; font-family: inherit; font-size: 12px; color: #ffc7bd; font-variant-numeric: tabular-nums; }
+#warBanner .wb-sub { font-size: 12px; color: #ffd9d2; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@keyframes warPulse { 50% { box-shadow: 0 0 28px rgba(255,60,40,0.6), 0 8px 24px rgba(0,0,0,0.35); } }
+#centerMsg.war .big { background: linear-gradient(180deg, #ffd6cf, #ff4a3a) !important; -webkit-background-clip: text !important; background-clip: text !important; }
+@media (max-width: 760px) {
+  #topLeft > #warBanner { position: static; transform: none; width: min(320px, 74vw); margin-top: 74px; }
+  #topLeft > #warBanner:not(.hidden) + #feed { margin-top: 0; }
+  #warBanner .wb-top { font-size: 12px; letter-spacing: 0.6px; gap: 6px; }
+  #warBanner .wb { padding: 6px 10px 7px; }
+}
 .tag.warn { background: rgba(235,64,52,0.2); color: #ff8a70; }
 .row2 { display: flex; justify-content: space-between; gap: 14px; color: var(--muted); margin-top: 3px; }
 .row2 span:last-child { color: var(--text); font-weight: 600; }
