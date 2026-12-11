@@ -17,6 +17,32 @@ const $ = (id) => document.getElementById(id);
 // browser redo style and layout, so these only touch the DOM on a real change.
 function setText(el, v) { if (typeof el === 'string') el = $(el); if (el.textContent !== v) el.textContent = v; }
 function setStyle(el, prop, v) { if (typeof el === 'string') el = $(el); const k = '_st_' + prop; if (el[k] !== v) { el[k] = v; el.style[prop] = v; } }
+// Update el to match html while keeping the nodes that are still there. Panels that
+// refresh several times a second (menus, attack list, leaderboard) must not swap out
+// a button between the press and the release, or the click is lost.
+const patchTpl = document.createElement('template');
+function patch(el, html) {
+  if (typeof el === 'string') el = $(el);
+  if (el._html === html) return;
+  el._html = html;
+  patchTpl.innerHTML = html;
+  syncNodes(el, patchTpl.content);
+}
+function syncNodes(a, b) {
+  const want = [...b.childNodes];
+  for (let i = 0; i < want.length; i++) {
+    const n = want[i], o = a.childNodes[i];
+    if (!o) { a.appendChild(n); continue; }
+    if (o.nodeType !== n.nodeType || o.nodeName !== n.nodeName || (n.nodeType === 1 && o.getAttribute('data-key') !== n.getAttribute('data-key'))) { a.replaceChild(n, o); continue; }
+    if (n.nodeType !== 1) { if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue; continue; }
+    for (const at of [...o.attributes]) if (!n.hasAttribute(at.name)) o.removeAttribute(at.name);
+    for (const at of n.attributes) if (o.getAttribute(at.name) !== at.value) o.setAttribute(at.name, at.value);
+    syncNodes(o, n);
+  }
+  while (a.childNodes.length > want.length) a.removeChild(a.lastChild);
+}
+// restart a CSS animation class on an element
+function replay(el, cls) { if (typeof el === 'string') el = $(el); el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); }
 const pct = (v) => Math.round(v * 10) / 10 + '%';
 const esc = (s) => String(s).replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' })[c]);
 const canvas = $('game');
@@ -49,6 +75,7 @@ const state = {
   ctx: null,             // open context menu { tile, kind, id }
   reqCards: new Map(),
   warsSeen: new Set(),
+  answered: new Set(),
   flash: null,
 };
 
@@ -330,7 +357,11 @@ function startGame(cfg, me) {
   state.hashes = new Map();
   state.atkHtml = '';
   state.warsSeen = new Set();
+  state.answered = new Set();
   state.flash = null;
+  state.lastRank = 0;
+  state.lastGold = null;
+  state.lastTroops = null;
   state.warHtml = null;
   $('warBanner').classList.add('hidden');
   for (const el of state.reqCards.values()) el.remove();
@@ -536,7 +567,7 @@ function selectBuild(id) {
   state.selectedShip = null;
   renderer.selected = null;
   closeCtx();
-  for (const b of $('buildBar').children) b.classList.toggle('sel', b.dataset.id === state.build);
+  for (const b of $('buildBar').children) { b.classList.toggle('sel', b.dataset.id === state.build); if (b.dataset.id === state.build) replay(b, 'pop'); }
   if (state.build) {
     const it = ITEMS.find((i) => i.id === id);
     toast(BUILDINGS[id] ? `${it.name}: click your land to build, or one of your ${it.name}s to upgrade it` : `${it.name}: ${it.desc}`, false);
@@ -620,11 +651,15 @@ function updateHud() {
   // stats
   const max = g.maxTroops(p);
   setText('troopsTxt', fmt(p.troops));
+  if (state.lastTroops != null && p.troops - state.lastTroops > Math.max(2000, state.lastTroops * 0.06)) gainFx('troopsTxt', p.troops - state.lastTroops);
+  state.lastTroops = p.troops;
   setText('troopRate', (p.troopRate >= 0 ? '+' : '') + fmt(p.troopRate) + '/s');
   $('troopRate').classList.toggle('neg', p.troopRate < 0);
   setStyle('troopMeter', 'width', pct(Math.min(100, (p.troops / max) * 100)));
   $('troopMeter').classList.toggle('over', p.troops > max);
   setText('goldTxt', fmt(p.gold));
+  if (state.lastGold != null && p.gold - state.lastGold > Math.max(5000, state.lastGold * 0.04)) gainFx('goldTxt', p.gold - state.lastGold);
+  state.lastGold = p.gold;
   setText('goldRate', '+' + fmt(p.goldRate) + '/s');
   setText('sendsTxt', fmt(p.troops * state.ratio));
   const rf = $('reinforceBtn');
@@ -656,8 +691,8 @@ function updateHud() {
       else if (a.target === state.me) rows.push({ out: false, a, name: g.players[a.attacker].name });
     }
     for (const u of g.units) if (u.type === 'boat' && u.owner === state.me) rows.push({ out: true, boat: true, a: u, name: u.targetOwner ? g.players[u.targetOwner].name : 'Wilderness' });
-    const html = rows.slice(0, 6).map((r) => `<div class="atk ${r.out ? '' : 'def'}">${r.boat ? '⛵ ' : ''}${r.out ? '⚔ →' : '🛡 ←'} ${esc(r.name)} <b>${fmt(r.a.troops)}</b>${r.out && !r.boat ? `<button data-retreat="${r.a.target}" title="Retreat">✕</button>` : ''}</div>`).join('');
-    if (html !== state.atkHtml) { $('attacks').innerHTML = html; state.atkHtml = html; }
+    const html = rows.slice(0, 6).map((r) => `<div class="atk ${r.out ? '' : 'def'}" data-key="${r.boat ? 'b' + r.a.id : (r.out ? 'o' : 'd') + (r.out ? r.a.target : r.a.attacker)}">${r.boat ? '⛵ ' : ''}${r.out ? '⚔ →' : '🛡 ←'} ${esc(r.name)} <b>${fmt(r.a.troops)}</b>${r.out && !r.boat ? `<button data-retreat="${r.a.target}" title="Retreat">✕</button>` : ''}</div>`).join('');
+    patch('attacks', html);
   }
 
   // alliances
@@ -674,6 +709,8 @@ function updateHud() {
     const myRank = rank.indexOf(p) + 1;
     const share = (p.tiles / g.landTotal) * 100;
     setText('rankTxt', p.alive ? `#${myRank} of ${rank.length}` : 'Eliminated');
+    if (state.lastRank && p.alive && myRank !== state.lastRank && g.tick > g.spawnTicks + 50) replay('rankTxt', myRank < state.lastRank ? 'rank-up' : 'rank-down');
+    state.lastRank = myRank;
     setText('landTxt', share.toFixed(share < 10 ? 2 : 1) + '% land');
     const leader = rank[0];
     setStyle('ctrlMe', 'width', pct(Math.min(100, share)));
@@ -743,6 +780,7 @@ function updateWars() {
     const friends = def ? [] : c.members.filter((id) => id !== me);
     if (!wait && !state.warsSeen.has(c.id)) {
       state.warsSeen.add(c.id);
+      replay($('centerMsg').querySelector('.big'), 'punch');
       state.flash = { big: 'WAR!', small: def ? `${foes.map((id) => g.players[id].name).join(' and ')} ${foes.length > 1 ? 'are' : 'is'} at war with you` : `You are at war with ${g.players[c.target].name}`, until: performance.now() + 3000 };
     }
     const secs = Math.ceil(left / 10);
@@ -754,7 +792,8 @@ function updateWars() {
     rows.push(`<div class="wb ${wait ? 'wait' : ''}"><div class="wb-top">⚔️ ${def ? 'UNDER ATTACK BY' : 'AT WAR WITH'} <b>${foes.map(name).join(' + ')}</b><span class="wb-t">${t}</span></div>${sub ? `<div class="wb-sub">${sub}</div>` : ''}</div>`);
   }
   const html = rows.slice(0, 2).join('');
-  if (html !== state.warHtml) { state.warHtml = html; el.innerHTML = html; el.classList.toggle('hidden', !html); }
+  patch(el, html);
+  el.classList.toggle('hidden', !html);
 }
 
 // incoming alliance / gold requests
@@ -762,7 +801,7 @@ function updateRequests() {
   const g = state.game, box = $('requests');
   const live = new Set();
   for (const r of g.requests) {
-    if (r.to !== state.me) continue;
+    if (r.to !== state.me || state.answered.has(r.id)) continue;
     live.add(r.id);
     let el = state.reqCards.get(r.id);
     const from = g.players[r.from];
@@ -775,8 +814,16 @@ function updateRequests() {
         : r.kind === 'war' ? `Your ally <b style="color:${css(renderer.colors[r.from])}">${esc(from.name)}</b> calls you to war against <b style="color:${css(renderer.colors[r.target])}">${esc(g.players[r.target].name)}</b>`
         : `Your ally <b style="color:${css(renderer.colors[r.from])}">${esc(from.name)}</b> asks for 10% of your gold <span class="rq-amt">(${fmt(gold)})</span>`}</span></div>
         <div class="rq-btns"><button class="yes">${r.kind === 'ally' ? 'Accept' : r.kind === 'war' ? 'Join the war' : 'Send gold'}</button><button class="no">Decline</button></div><div class="rq-bar"></div>`;
-      el.querySelector('.yes').onclick = () => { sendIntent({ t: 'answer', req: r.id, accept: true, ratio: r.kind === 'war' ? state.ratio : 0 }); el.remove(); state.reqCards.delete(r.id); };
-      el.querySelector('.no').onclick = () => { sendIntent({ t: 'answer', req: r.id, accept: false }); el.remove(); state.reqCards.delete(r.id); };
+      const answer = (accept) => {
+        if (state.answered.has(r.id)) return;
+        state.answered.add(r.id); // the request stays in the game until the server's turn arrives
+        sendIntent({ t: 'answer', req: r.id, accept, ratio: accept && r.kind === 'war' ? state.ratio : 0 });
+        el.classList.add(accept ? 'out-yes' : 'out-no');
+        state.reqCards.delete(r.id);
+        setTimeout(() => el.remove(), 260);
+      };
+      el.querySelector('.yes').onclick = () => answer(true);
+      el.querySelector('.no').onclick = () => answer(false);
       box.prepend(el);
       state.reqCards.set(r.id, el);
     }
@@ -784,18 +831,18 @@ function updateRequests() {
     const amt = el.querySelector('.rq-amt');
     if (amt) setText(amt, `(${fmt(Math.floor(myPlayer().gold * GOLD_REQUEST_SHARE))})`);
   }
-  for (const [id, el] of state.reqCards) if (!live.has(id)) { el.remove(); state.reqCards.delete(id); }
+  for (const [id, el] of state.reqCards) if (!live.has(id)) { el.classList.add('out-no'); setTimeout(() => el.remove(), 260); state.reqCards.delete(id); }
 }
 
 function renderBoard(rank) {
   const g = state.game, me = myPlayer();
   let rows = rank.slice(0, 12);
   if (me.alive && !rows.includes(me)) rows = [...rows, me];
-  $('lbBody').innerHTML = rows.map((p) => {
+  patch('lbBody', rows.map((p) => {
     const c = css(renderer.colors[p.id]);
     const ally = renderer.allies.has(p.id), war = g.atWarWith(state.me, p.id);
-    return `<tr data-id="${p.id}" class="${p.id === state.me ? 'me' : ally ? 'ally' : ''}"><td>${rank.indexOf(p) + 1}</td><td><span class="swatch" style="background:${c}"></span>${ally ? '🤝 ' : war ? '⚔️ ' : ''}${esc(p.name)}</td><td>${((p.tiles / g.landTotal) * 100).toFixed(1)}%</td><td>${fmt(p.troops)}</td><td>${fmt(p.gold)}</td></tr>`;
-  }).join('');
+    return `<tr data-id="${p.id}" data-key="${p.id}" class="${p.id === state.me ? 'me' : ally ? 'ally' : ''}"><td>${rank.indexOf(p) + 1}</td><td><span class="swatch" style="background:${c}"></span>${ally ? '🤝 ' : war ? '⚔️ ' : ''}${esc(p.name)}</td><td>${((p.tiles / g.landTotal) * 100).toFixed(1)}%</td><td>${fmt(p.troops)}</td><td>${fmt(p.gold)}</td></tr>`;
+  }).join(''));
 }
 $('lbBody').addEventListener('click', (e) => {
   const tr = e.target.closest('tr[data-id]');
@@ -891,7 +938,7 @@ function updateTooltip() {
       <div class="row2"><span>Air defense</span><span class="${sams ? 'warn' : ''}">${sams ? sams + ' SAM' + (sams > 1 ? 's cover' : ' covers') + ' this target' : 'None'}</span></div>
       <div class="hint">${allyTgt ? '<span class="warn">This is your ally — declare war first</span>' : warIn ? `<span class="warn">War with ${esc(tgt.name)} starts in ${Math.ceil(warIn / 10)}s</span>` : betray ? `<span class="warn">Betrayal! ${Math.round(BETRAYAL_LOSS * 100)}% of your troops will desert</span>` : lf.why === 'none' ? '<span class="warn">Build a Missile Launcher first</span>' : lf.why === 'range' ? '<span class="warn">Out of range — your launchers reach ' + reach + ' tiles</span>' : lf.why === 'reload' ? 'Launchers in range are reloading…' : `Click to launch · ${g.siloShotsLeft(lf.silo)} ready at the nearest launcher`}</div>`;
     const changed = html !== ni._html || ni.classList.contains('hidden');
-    if (html !== ni._html) { ni._html = html; ni.innerHTML = html; }
+    patch(ni, html);
     ni.classList.remove('hidden');
     tip.classList.add('hidden');
     placeAt(ni, x, y, changed);
@@ -920,11 +967,37 @@ function updateTooltip() {
 }
 
 let toastTimer = 0;
+// a ring where you tapped the map, so every press shows it registered
+function tapFx(x, y, kind) {
+  if (x == null || !state.game) return;
+  const now = performance.now();
+  if (now - (state.lastTapAt || 0) < 150) return;
+  state.lastTapAt = now;
+  const d = document.createElement('div');
+  d.className = 'tapfx ' + kind;
+  d.style.left = x + 'px'; d.style.top = y + 'px';
+  $('hud').appendChild(d);
+  d.addEventListener('animationend', () => d.remove());
+  setTimeout(() => d.remove(), 900);
+}
+// "+12K" floating up from a stat that just jumped (trains, gifts, reinforcements)
+function gainFx(id, amount) {
+  const el = $(id), col = el.closest('.stat-col') || el.parentElement;
+  replay(el, 'bump');
+  const f = document.createElement('span');
+  f.className = 'gain';
+  f.textContent = '+' + fmt(amount);
+  col.style.position = 'relative';
+  col.appendChild(f);
+  f.addEventListener('animationend', () => f.remove());
+  setTimeout(() => f.remove(), 1600);
+}
 function toast(msg, bad = true) {
   const el = $('toast');
   el.textContent = msg;
   el.style.background = bad ? 'rgba(150,30,30,0.94)' : 'rgba(20,32,48,0.94)';
   el.classList.add('show');
+  replay(el, bad ? 'shake' : 'nudge');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
 }
@@ -942,14 +1015,30 @@ function openCtx(tile, sx, sy) {
   else if (g.type[tile]) c = { kind: 'wild', tile };
   else return closeCtx();
   state.ctx = { ...c, sx, sy };
+  state.ctxConfirm = null;
   state.build = null;
+  const el = $('ctxMenu');
+  clearTimeout(ctxCloseTimer);
+  el.classList.remove('closing');
+  el._html = null;
+  if (el.classList.contains('hidden') || state.ctxOpenTile !== tile) { el.classList.add('hidden'); state.ctxOpenTile = tile; }
+  tapFx(sx, sy, 'menu');
   for (const b of $('buildBar').children) b.classList.remove('sel');
   renderCtx();
 }
+let ctxCloseTimer = 0;
 function closeCtx() {
   state.ctx = null;
-  $('ctxMenu').classList.add('hidden');
+  state.ctxConfirm = null;
+  state.ctxOpenTile = -1;
+  const el = $('ctxMenu');
+  if (el.classList.contains('hidden') || el.classList.contains('closing')) return;
+  el.classList.add('closing');
+  clearTimeout(ctxCloseTimer);
+  ctxCloseTimer = setTimeout(() => { el.classList.add('hidden'); el.classList.remove('closing'); }, 130);
 }
+// two-step buttons (declare war, break alliance) stay armed for 4s across menu refreshes
+function armed(act) { const c = state.ctxConfirm; return !!c && c.act === act && performance.now() - c.at < 4000; }
 function renderCtx() {
   const g = state.game, p = myPlayer(), c = state.ctx, el = $('ctxMenu');
   if (!c || !g || !p) return closeCtx();
@@ -981,8 +1070,10 @@ function renderCtx() {
       else html += `<button class="cm-btn ally" data-act="ally" ${asked ? 'disabled' : ''}><span class="cm-ic">🤝</span>${asked ? 'Alliance requested…' : 'Request alliance'}</button>`;
     } else {
       html += `<button class="cm-btn" data-act="gold" ${goldWait || goldPending ? 'disabled' : ''}><span class="cm-ic">💰</span>Request 10% gold<span class="cm-r">${goldPending ? 'asked…' : goldWait ? Math.ceil(goldWait / 10) + 's' : '≈' + fmt(q.gold * GOLD_REQUEST_SHARE)}</span></button>`;
-      html += `<button class="cm-btn danger" data-act="war"><span class="cm-ic">⚔️</span>Declare war</button>`;
-      html += `<button class="cm-btn danger" data-act="unally"><span class="cm-ic">💔</span>Break alliance</button>`;
+      html += armed('war') ? `<button class="cm-btn danger armed" data-act="war"><span class="cm-ic">⚠️</span>Click again: war in ${Math.round(WAR_DELAY / 10)}s</button>`
+        : `<button class="cm-btn danger" data-act="war"><span class="cm-ic">⚔️</span>Declare war</button>`;
+      html += armed('unally') ? `<button class="cm-btn danger armed" data-act="unally"><span class="cm-ic">⚠️</span>Click again to confirm</button>`
+        : `<button class="cm-btn danger" data-act="unally"><span class="cm-ic">💔</span>Break alliance</button>`;
     }
     html += `<button class="cm-btn" data-act="view"><span class="cm-ic">🎯</span>Center view</button></div>`;
     if (ally) html += `<div class="cm-note">Allies can't attack each other. <b>Declare war</b> to end the alliance openly: everyone is told, and fighting starts ${Math.round(WAR_DELAY / 10)}s later with no penalty. If you <b>break the alliance</b> and attack within 30s instead, <b>${Math.round(BETRAYAL_LOSS * 100)}% of your troops desert to ${esc(q.name)}</b>.</div>`;
@@ -1022,9 +1113,10 @@ function renderCtx() {
     html = `<div class="cm-head"><div><div class="cm-title">Unclaimed land</div><div class="cm-sub">No one owns this yet</div></div></div>
       <div class="cm-actions"><button class="cm-btn primary" data-act="attack"><span class="cm-ic">🚩</span>Expand here<span class="cm-r">${fmt(p.troops * state.ratio)}</span></button></div>`;
   }
-  el.innerHTML = html;
-  el.classList.remove('hidden');
-  const r = el.getBoundingClientRect();
+  const opening = el.classList.contains('hidden');
+  patch(el, html);
+  if (opening) { el.classList.remove('hidden'); replay(el, 'opening'); }
+  const r = { width: el.offsetWidth, height: el.offsetHeight }; // unaffected by the opening scale
   el.style.left = Math.max(8, Math.min(window.innerWidth - r.width - 8, c.sx + 12)) + 'px';
   el.style.top = Math.max(8, Math.min(window.innerHeight - r.height - 8, c.sy - 20)) + 'px';
 }
@@ -1042,11 +1134,11 @@ $('ctxMenu').addEventListener('click', (e) => {
   else if (act === 'gold') { sendIntent({ t: 'gold', target: c.id }); toast(`Asked ${g.players[c.id].name} for gold`, false); setTimeout(renderCtx, 250); }
   else if (act === 'callWar') { sendIntent({ t: 'callWar', target: c.id }); toast(`You called your allies to war against ${g.players[c.id].name}`, false); setTimeout(renderCtx, 250); }
   else if (act === 'war') {
-    if (b.dataset.confirm) { sendIntent({ t: 'war', target: c.id }); closeCtx(); }
-    else { b.dataset.confirm = '1'; b.innerHTML = `<span class="cm-ic">⚠️</span>Click again: war in ${Math.round(WAR_DELAY / 10)}s`; }
+    if (armed('war')) { sendIntent({ t: 'war', target: c.id }); closeCtx(); }
+    else { state.ctxConfirm = { act: 'war', at: performance.now() }; renderCtx(); }
   } else if (act === 'unally') {
-    if (b.dataset.confirm) { sendIntent({ t: 'unally', target: c.id }); closeCtx(); }
-    else { b.dataset.confirm = '1'; b.innerHTML = '<span class="cm-ic">⚠️</span>Click again to confirm'; }
+    if (armed('unally')) { sendIntent({ t: 'unally', target: c.id }); closeCtx(); }
+    else { state.ctxConfirm = { act: 'unally', at: performance.now() }; renderCtx(); }
   } else if (act === 'view') { const q = g.players[c.id]; if (q.tiles) renderer.glideTo(q.sumX / q.tiles + 0.5, q.sumY / q.tiles + 0.5); closeCtx(); }
   else if (act === 'upgrade') {
     const err = g.canUpgrade(p, c.tile);
@@ -1073,6 +1165,10 @@ function clickTile(t, shift, sx, sy) {
   const g = state.game, p = myPlayer();
   if (!g || !p || t < 0) return;
   if (state.ctx) { closeCtx(); return; }
+  if (g.type[t] || state.build || state.selectedShip != null) {
+    const o = g.owner[t];
+    tapFx(sx, sy, state.build ? (NUKES[state.build] || state.build === 'scatter' ? 'nuke' : 'build') : g.tick < g.spawnTicks ? 'build' : !g.type[t] ? 'menu' : o === state.me || (o && g.allied(state.me, o)) ? 'menu' : 'attack');
+  }
   if (g.tick < g.spawnTicks) {
     if (!g.type[t]) return;
     if (g.owner[t] && g.owner[t] !== state.me) return toast('That land is already taken');
@@ -1174,7 +1270,7 @@ canvas.addEventListener('pointermove', (e) => {
     return;
   }
   const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
-  if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 6) { state.dragging = true; clearTimeout(longPress); }
+  if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > (e.pointerType === 'mouse' ? 6 : 12)) { state.dragging = true; clearTimeout(longPress); }
   if (state.dragging) {
     renderer.pan(dx, dy);
     if (state.ctx) closeCtx();
