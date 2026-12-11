@@ -92,6 +92,17 @@ function diplomacy(g, p, enemies) {
       }
     }
   }
+  // now and then turn on a much weaker neighbouring ally: declare war openly
+  // (fighting starts after the countdown, no betrayal penalty)
+  if (p.diff !== 'easy' && g.rng.next() < 0.006) {
+    for (const id of g.alliesOf(p.id)) {
+      const q = g.players[id], al = g.alliances.get(g.pairKey(p.id, id));
+      if (al && g.tick - al.since > 1500 && q.troops < p.troops * 0.45 && g.bordersPlayer(p, id)) {
+        g.declareWar(p, id);
+        break;
+      }
+    }
+  }
   // occasionally ask allies for gold
   if (g.rng.next() < 0.01) {
     const allies = g.alliesOf(p.id);
@@ -142,7 +153,7 @@ export function botThink(g, p) {
       const o = O[j];
       if (o === p.id) continue;
       if (o === 0) freeTile = j;
-      else if (!g.allied(p.id, o)) enemies.set(o, j);
+      else if (!g.allied(p.id, o) && !g.warWait(p.id, o)) enemies.set(o, j);
     }
   }
 
@@ -189,7 +200,7 @@ export function botThink(g, p) {
       const t = rng.int(g.n);
       if (!T[t] || O[t] === p.id) continue;
       const o = O[t];
-      if (o && (g.allied(p.id, o) || g.players[o].troops > p.troops * D.ratio * 0.8)) continue;
+      if (o && (g.allied(p.id, o) || g.warWait(p.id, o) || g.players[o].troops > p.troops * D.ratio * 0.8)) continue;
       const dx = (t % w) - p.sumX / p.tiles, dy = ((t / w) | 0) - p.sumY / p.tiles;
       if (dx * dx + dy * dy > 220 * 220) continue;
       if (g.launchBoat(p, t, Math.floor(p.troops * D.ratio))) return;

@@ -2,7 +2,7 @@
 import {
   TERRAIN_COST, DIFFICULTY, BUILDINGS, UNITS_BUY, buildCost, CITY_TROOPS, FACTORY_GOLD, PORT_GOLD,
   DEFENSE_RADIUS, DEFENSE_MULT, SAM_RADIUS, SAM_RADIUS_LEVEL, SAM_RELOAD, SILO_RANGE, SILO_RANGE_LEVEL, SILO_RELOAD, STRUCT_SPACING, NUKES,
-  BOAT_SPEED, MAX_BOATS, TRADE_INTERVAL, BATTLESHIP, SPAWN_RADIUS, MAX_LEVEL, ALLY_REQUEST_TICKS, GOLD_REQUEST_SHARE, GOLD_REQUEST_COOLDOWN, BETRAYAL_TICKS, BETRAYAL_LOSS, REINFORCE_COST, REINFORCE_SHARE, SCATTER_RING, REINFORCE_COOLDOWN, REINFORCE_CAP, RAIL_RADIUS, RAIL_RADIUS_LEVEL, TRAIN_INTERVAL, TRAIN_SPEED, TRAIN_GOLD, TRAIN_GOLD_LEVEL, MAX_TRAINS, START_TROOPS, START_GOLD, WIN_SHARE, TICKS_PER_SEC,
+  BOAT_SPEED, MAX_BOATS, TRADE_INTERVAL, BATTLESHIP, SPAWN_RADIUS, MAX_LEVEL, ALLY_REQUEST_TICKS, GOLD_REQUEST_SHARE, GOLD_REQUEST_COOLDOWN, BETRAYAL_TICKS, BETRAYAL_LOSS, WAR_DELAY, REINFORCE_COST, REINFORCE_SHARE, SCATTER_RING, REINFORCE_COOLDOWN, REINFORCE_CAP, RAIL_RADIUS, RAIL_RADIUS_LEVEL, TRAIN_INTERVAL, TRAIN_SPEED, TRAIN_GOLD, TRAIN_GOLD_LEVEL, MAX_TRAINS, START_TROOPS, START_GOLD, WIN_SHARE, TICKS_PER_SEC,
 } from './constants.js';
 import { RNG, Heap } from './util.js';
 import { SeaSearch } from './sea.js';
@@ -65,6 +65,7 @@ export class Game {
     this.gScore = new Int32Array(n);
     this.heap = new Heap(4096);
     this.alliances = new Map();   // pairKey -> { a, b, since, goldAt: {} }
+    this.wars = new Map();        // pairKey -> tick the declared war starts (former allies)
     this.requests = [];           // pending { id, kind: 'ally'|'gold', from, to, tick }
     this.rails = new Map();       // player id -> railway edges [{ a, b, owner, path }]
     this.railAdj = new Map();     // player id -> Map(station tile -> [{ to, e }])
@@ -339,6 +340,7 @@ export class Game {
     }
     if (a.betray && a.betray.target === b.id) a.betray = null;
     if (b.betray && b.betray.target === a.id) b.betray = null;
+    this.wars.delete(this.pairKey(a.id, b.id));
     this.event(`${a.name} and ${b.name} formed an alliance`, 'ally', [a.id, b.id]);
   }
 
@@ -361,6 +363,26 @@ export class Game {
     this.alliances.delete(this.pairKey(p.id, tid));
     p.betray = { target: tid, until: this.tick + BETRAYAL_TICKS };
     this.event(`${p.name} broke the alliance with ${this.players[tid].name}`, 'allyBreak', [p.id, tid]);
+  }
+
+  // Declaring war ends an alliance openly: after WAR_DELAY ticks the two may fight, and
+  // nobody's troops desert (that only happens to a silent break followed by an attack).
+  declareWar(p, tid) {
+    const q = this.players[tid];
+    if (!q || !q.alive || !p.alive || !this.allied(p.id, tid)) return false;
+    const k = this.pairKey(p.id, tid);
+    this.alliances.delete(k);
+    this.wars.set(k, this.tick + WAR_DELAY);
+    if (p.betray && p.betray.target === tid) p.betray = null;
+    this.requests = this.requests.filter((r) => !((r.from === p.id && r.to === tid) || (r.from === tid && r.to === p.id)));
+    this.event(`${p.name} declared war on ${q.name} — fighting starts in ${Math.round(WAR_DELAY / TICKS_PER_SEC)}s`, 'war', [p.id, tid]);
+    return true;
+  }
+  // ticks until a declared war between a and b starts (0: they may fight)
+  warWait(a, b) {
+    const at = this.wars.get(this.pairKey(a, b));
+    if (at === undefined) return 0;
+    return at > this.tick ? at - this.tick : 0;
   }
 
   requestGold(p, tid) {
@@ -405,7 +427,7 @@ export class Game {
   // which defects to the victim. Returns false if the attack must not happen at all.
   checkHostility(p, tid) {
     if (!tid) return true;
-    if (this.allied(p.id, tid)) return false;
+    if (this.allied(p.id, tid) || this.warWait(p.id, tid)) return false;
     if (p.betray && p.betray.target === tid && this.tick <= p.betray.until) {
       const q = this.players[tid];
       const lost = Math.floor(p.troops * BETRAYAL_LOSS);
@@ -423,7 +445,7 @@ export class Game {
     const tid = this.owner[tile];
     if (tid === p.id) return;
     if (tid && !this.players[tid].alive) return;
-    if (this.allied(p.id, tid)) return;
+    if (this.allied(p.id, tid) || this.warWait(p.id, tid)) return;
     ratio = Math.max(0.01, Math.min(1, +ratio || 0.25));
     if (Math.floor(p.troops * ratio) < 1) return;
     if (this.bordersPlayer(p, tid)) {
@@ -433,8 +455,7 @@ export class Game {
       this.addAttack(p, tid, troops, tile);
     } else {
       const plan = this.planBoat(p, tile);
-      if (!plan) return;
-      this.checkHostility(p, this.owner[plan.shore]);
+      if (!plan || !this.checkHostility(p, this.owner[plan.shore])) return;
       this.sendBoat(p, plan, Math.floor(p.troops * ratio));
     }
   }
@@ -653,7 +674,7 @@ export class Game {
   planBoat(p, tile) {
     if (p.boats >= MAX_BOATS) return null;
     const shore = this.nearestShore(tile);
-    if (shore < 0 || this.allied(p.id, this.owner[shore])) return null;
+    if (shore < 0 || this.allied(p.id, this.owner[shore]) || this.warWait(p.id, this.owner[shore])) return null;
     const pid = p.id, O = this.owner, w = this.w, h = this.h;
     // our closest coast on the same water: none means no boat can get there, so stop
     // here instead of flooding a whole ocean; otherwise aim the search at it
@@ -1172,7 +1193,7 @@ export class Game {
       if (v.dead || v.owner === u.owner || v.type === 'missile' || v.type === 'train') continue;
       const t = this.unitTile(v);
       const dx = (t % w) - x, dy = ((t / w) | 0) - y, d = dx * dx + dy * dy;
-      if (d <= r2 && d < bd && !this.allied(v.owner, u.owner)) { bd = d; best = v; } // range first: cheap
+      if (d <= r2 && d < bd && !this.allied(v.owner, u.owner) && !this.warWait(v.owner, u.owner)) { bd = d; best = v; } // range first: cheap
     }
     if (!best) return;
     u.cooldown = BATTLESHIP.cooldown;
@@ -1268,6 +1289,7 @@ export class Game {
       case 'upgrade': return void this.upgrade(p, tile);
       case 'ally': return this.requestAlliance(p, Math.floor(+it.target));
       case 'unally': return this.breakAlliance(p, Math.floor(+it.target));
+      case 'war': return void this.declareWar(p, Math.floor(+it.target));
       case 'gold': return this.requestGold(p, Math.floor(+it.target));
       case 'answer': return this.answerRequest(p, Math.floor(+it.req), !!it.accept);
       case 'leave':

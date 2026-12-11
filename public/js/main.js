@@ -2,7 +2,7 @@
 import { Game } from './engine/game.js';
 import {
   TICK_MS, BUILDINGS, UNITS_BUY, NUKES, WIN_SHARE, REINFORCE_COST, REINFORCE_COOLDOWN, MAX_LEVEL, DIFFICULTY,
-  CITY_TROOPS, FACTORY_GOLD, PORT_GOLD, ALLY_REQUEST_TICKS, GOLD_REQUEST_SHARE, GOLD_REQUEST_COOLDOWN, BETRAYAL_LOSS,
+  CITY_TROOPS, FACTORY_GOLD, PORT_GOLD, ALLY_REQUEST_TICKS, GOLD_REQUEST_SHARE, GOLD_REQUEST_COOLDOWN, BETRAYAL_LOSS, WAR_DELAY,
   TRAIN_GOLD, TRAIN_GOLD_LEVEL,
 } from './engine/constants.js';
 import { Renderer, fmt, css, playerColor } from './render.js';
@@ -581,7 +581,7 @@ function buildValid() {
 
 // ------------------------------------------------------------------ HUD
 let hudTick = -1;
-const FEED_ICON = { ally: '🤝', allyNo: '✋', allyBreak: '💔', betray: '🗡️', gold: '💰', allyReq: '📨', nuke: '☢️', elim: '💀', win: '🏆', naval: '⚓', sam: '🛡️', boat: '⛵', info: '📢' };
+const FEED_ICON = { ally: '🤝', allyNo: '✋', allyBreak: '💔', betray: '🗡️', war: '⚔️', gold: '💰', allyReq: '📨', nuke: '☢️', elim: '💀', win: '🏆', naval: '⚓', sam: '🛡️', boat: '⛵', info: '📢' };
 function updateHud() {
   const g = state.game, p = myPlayer();
   if (!g || !p) return;
@@ -679,7 +679,7 @@ function updateHud() {
     const e = g.events[state.feedSeen++];
     if (g.tick - e.tick > 60) continue;
     const mine = e.pids.includes(state.me);
-    if (!(mine || e.kind === 'elim' || e.kind === 'nuke' || e.kind === 'win' || e.kind === 'info' || e.kind === 'betray')) continue;
+    if (!(mine || e.kind === 'elim' || e.kind === 'nuke' || e.kind === 'win' || e.kind === 'info' || e.kind === 'betray' || e.kind === 'war')) continue;
     if (e.kind === 'elim' && !mine && g.players.length > 30 && Math.random() < 0.5) continue;
     if (e.kind === 'allyReq' && e.pids[1] === state.me) continue; // shown as a request card
     let cls = '';
@@ -688,6 +688,7 @@ function updateHud() {
     else if (mine) cls = e.pids[0] === state.me && e.kind !== 'elim' && e.kind !== 'betray' && e.kind !== 'allyNo' ? 'good' : 'bad';
     if (e.kind === 'elim' && e.pids[1] === state.me) cls = 'good';
     if (e.kind === 'betray' && e.pids[1] === state.me) cls = 'good';
+    if (e.kind === 'war' && e.pids[1] === state.me) { cls = 'bad'; toast(`${g.players[e.pids[0]].name} declared war on you!`); }
     const d = document.createElement('div');
     d.className = 'feed-item ' + cls;
     d.innerHTML = `<span class="fi">${FEED_ICON[e.kind] || '•'}</span><span>${esc(e.text)}</span>`;
@@ -830,13 +831,14 @@ function updateTooltip() {
     let reach = 0;
     for (const s of me.s.silo) reach = Math.max(reach, g.siloRange(s));
     const allyTgt = tgt && g.allied(tgt.id, state.me);
+    const warIn = tgt ? g.warWait(tgt.id, state.me) : 0;
     const betray = tgt && me.betray && me.betray.target === tgt.id && g.tick <= me.betray.until;
     const html = `<div class="title">☢ Launch ${UNITS_BUY[kind].name}</div>
       <div class="row2"><span>Cost</span><span class="${me.gold < cost ? 'warn' : ''}">${fmt(cost)} gold</span></div>
       <div class="row2"><span>Blast radius</span><span>${R} tiles (${tiles} enemy land)${kind === 'scatter' ? ' + 4 Atom Bombs around it' : ''}</span></div>
       <div class="row2"><span>Target</span><span>${tgt ? esc(tgt.name) : 'Unclaimed'}</span></div>
       <div class="row2"><span>Air defense</span><span class="${sams ? 'warn' : ''}">${sams ? sams + ' SAM' + (sams > 1 ? 's cover' : ' covers') + ' this target' : 'None'}</span></div>
-      <div class="hint">${allyTgt ? '<span class="warn">This is your ally — break the alliance first</span>' : betray ? `<span class="warn">Betrayal! ${Math.round(BETRAYAL_LOSS * 100)}% of your troops will desert</span>` : lf.why === 'none' ? '<span class="warn">Build a Missile Launcher first</span>' : lf.why === 'range' ? '<span class="warn">Out of range — your launchers reach ' + reach + ' tiles</span>' : lf.why === 'reload' ? 'Launchers in range are reloading…' : `Click to launch · ${g.siloShotsLeft(lf.silo)} ready at the nearest launcher`}</div>`;
+      <div class="hint">${allyTgt ? '<span class="warn">This is your ally — declare war first</span>' : warIn ? `<span class="warn">War with ${esc(tgt.name)} starts in ${Math.ceil(warIn / 10)}s</span>` : betray ? `<span class="warn">Betrayal! ${Math.round(BETRAYAL_LOSS * 100)}% of your troops will desert</span>` : lf.why === 'none' ? '<span class="warn">Build a Missile Launcher first</span>' : lf.why === 'range' ? '<span class="warn">Out of range — your launchers reach ' + reach + ' tiles</span>' : lf.why === 'reload' ? 'Launchers in range are reloading…' : `Click to launch · ${g.siloShotsLeft(lf.silo)} ready at the nearest launcher`}</div>`;
     const changed = html !== ni._html || ni.classList.contains('hidden');
     if (html !== ni._html) { ni._html = html; ni.innerHTML = html; }
     ni.classList.remove('hidden');
@@ -908,6 +910,7 @@ function renderCtx() {
     const asked = g.pendingRequest('ally', state.me, q.id);
     const theyAsked = g.pendingRequest('ally', q.id, state.me);
     const betray = p.betray && p.betray.target === q.id && g.tick <= p.betray.until;
+    const warIn = ally ? 0 : g.warWait(state.me, q.id);
     const al = ally ? g.alliances.get(g.pairKey(state.me, q.id)) : null;
     const goldWait = al ? Math.max(0, GOLD_REQUEST_COOLDOWN - (g.tick - (al.goldAt[state.me] ?? -1e9))) : 0;
     const goldPending = g.pendingRequest('gold', state.me, q.id);
@@ -917,15 +920,18 @@ function renderCtx() {
       <div class="cm-stats"><div><b>${fmt(q.troops)}</b><span>Troops</span></div><div><b>${((q.tiles / g.landTotal) * 100).toFixed(1)}%</b><span>Land</span></div><div><b>${fmt(q.gold)}</b><span>Gold</span></div></div>
       <div class="cm-actions">`;
     if (!ally) {
-      html += `<button class="cm-btn primary" data-act="attack"><span class="cm-ic">⚔️</span>${betray ? 'Betray &amp; attack' : 'Attack'}<span class="cm-r">${fmt(send)}</span></button>`;
+      if (warIn) html += `<button class="cm-btn primary" disabled><span class="cm-ic">⏳</span>War starts in ${Math.ceil(warIn / 10)}s</button>`;
+      else html += `<button class="cm-btn primary" data-act="attack"><span class="cm-ic">⚔️</span>${betray ? 'Betray &amp; attack' : 'Attack'}<span class="cm-r">${fmt(send)}</span></button>`;
       if (theyAsked) html += `<button class="cm-btn ally" data-act="acceptAlly"><span class="cm-ic">🤝</span>Accept their alliance</button>`;
       else html += `<button class="cm-btn ally" data-act="ally" ${asked ? 'disabled' : ''}><span class="cm-ic">🤝</span>${asked ? 'Alliance requested…' : 'Request alliance'}</button>`;
     } else {
       html += `<button class="cm-btn" data-act="gold" ${goldWait || goldPending ? 'disabled' : ''}><span class="cm-ic">💰</span>Request 10% gold<span class="cm-r">${goldPending ? 'asked…' : goldWait ? Math.ceil(goldWait / 10) + 's' : '≈' + fmt(q.gold * GOLD_REQUEST_SHARE)}</span></button>`;
+      html += `<button class="cm-btn danger" data-act="war"><span class="cm-ic">⚔️</span>Declare war</button>`;
       html += `<button class="cm-btn danger" data-act="unally"><span class="cm-ic">💔</span>Break alliance</button>`;
     }
     html += `<button class="cm-btn" data-act="view"><span class="cm-ic">🎯</span>Center view</button></div>`;
-    if (ally) html += `<div class="cm-note">Allies can't attack each other. If you break the alliance and attack within 30s, <b>${Math.round(BETRAYAL_LOSS * 100)}% of your troops desert to ${esc(q.name)}</b>.</div>`;
+    if (ally) html += `<div class="cm-note">Allies can't attack each other. <b>Declare war</b> to end the alliance openly: everyone is told, and fighting starts ${Math.round(WAR_DELAY / 10)}s later with no penalty. If you <b>break the alliance</b> and attack within 30s instead, <b>${Math.round(BETRAYAL_LOSS * 100)}% of your troops desert to ${esc(q.name)}</b>.</div>`;
+    else if (warIn) html += `<div class="cm-note warn">War has been declared. Neither side can attack until the countdown ends.</div>`;
     else if (betray) html += `<div class="cm-note warn">You broke your alliance ${Math.ceil((g.tick - (p.betray.until - 300)) / 10)}s ago. Attacking now hands ${Math.round(BETRAYAL_LOSS * 100)}% of your troops to them.</div>`;
   } else if (c.kind === 'struct') {
     const s = g.structs.get(c.tile);
@@ -977,7 +983,10 @@ $('ctxMenu').addEventListener('click', (e) => {
   else if (act === 'ally') { sendIntent({ t: 'ally', target: c.id }); toast(`Alliance request sent to ${g.players[c.id].name}`, false); setTimeout(renderCtx, 250); }
   else if (act === 'acceptAlly') { const r = g.pendingRequest('ally', c.id, state.me); if (r) sendIntent({ t: 'answer', req: r.id, accept: true }); closeCtx(); }
   else if (act === 'gold') { sendIntent({ t: 'gold', target: c.id }); toast(`Asked ${g.players[c.id].name} for gold`, false); setTimeout(renderCtx, 250); }
-  else if (act === 'unally') {
+  else if (act === 'war') {
+    if (b.dataset.confirm) { sendIntent({ t: 'war', target: c.id }); closeCtx(); }
+    else { b.dataset.confirm = '1'; b.innerHTML = `<span class="cm-ic">⚠️</span>Click again: war in ${Math.round(WAR_DELAY / 10)}s`; }
+  } else if (act === 'unally') {
     if (b.dataset.confirm) { sendIntent({ t: 'unally', target: c.id }); closeCtx(); }
     else { b.dataset.confirm = '1'; b.innerHTML = '<span class="cm-ic">⚠️</span>Click again to confirm'; }
   } else if (act === 'view') { const q = g.players[c.id]; if (q.tiles) renderer.glideTo(q.sumX / q.tiles + 0.5, q.sumY / q.tiles + 0.5); closeCtx(); }
@@ -995,7 +1004,8 @@ document.addEventListener('pointerdown', (e) => {
 function doAttack(t) {
   const g = state.game, p = myPlayer();
   const o = g.owner[t];
-  if (o && g.allied(state.me, o)) return toast(`${g.players[o].name} is your ally — break the alliance first`);
+  if (o && g.allied(state.me, o)) return toast(`${g.players[o].name} is your ally — declare war first`);
+  if (o && g.warWait(state.me, o)) return toast(`War with ${g.players[o].name} starts in ${Math.ceil(g.warWait(state.me, o) / 10)}s`);
   if (p.troops * state.ratio < 1) return toast('Not enough troops');
   if (!g.bordersPlayer(p, o) && p.boats >= 3) return toast('Maximum 3 boats at sea');
   sendIntent({ t: 'attack', tile: t, ratio: state.ratio });
